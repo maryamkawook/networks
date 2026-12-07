@@ -59,7 +59,10 @@ async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
     }
     # save_message returns the existing id if client_msg_id was already saved -> no duplicates
     msg_id = store.save_message(msg)
-    out = {"type": "msg", "id": msg_id, **{k: msg[k] for k in ("from", "to", "body", "sent_at", "server_ts")}}
+    # Same shape as store.messages_since, so live and synced messages look identical.
+    # client_msg_id lets the sender's phone match its own message coming back.
+    out = {"type": "msg", "id": msg_id,
+           **{k: msg[k] for k in ("client_msg_id", "from", "to", "body", "sent_at", "server_ts")}}
     ack = {"type": "ack", "client_msg_id": env["client_msg_id"], "id": msg_id}
 
     for user in {env["to"], sender}:  # recipient + sender's other devices
