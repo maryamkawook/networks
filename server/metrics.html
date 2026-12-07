@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server metrics</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; background: #f4f4f6; color: #111; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    #updated { color: #666; font-size: 13px; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .card { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .label { font-size: 13px; color: #666; }
+    .value { font-size: 32px; font-weight: 600; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .sub { font-size: 13px; color: #666; margin-top: 4px; }
+    .down { color: #9b1c1c; }
+  </style>
+</head>
+<body>
+  <h1>Server metrics</h1>
+  <div id="updated">connecting…</div>
+  <div class="grid">
+    <div class="card"><div class="label">Active connections</div>
+      <div class="value" id="active">–</div><div class="sub" id="per-proto"></div></div>
+    <div class="card"><div class="label">Messages / second</div>
+      <div class="value" id="mps">–</div><div class="sub">average over last 5 s</div></div>
+    <div class="card"><div class="label">Bytes / second</div>
+      <div class="value" id="bps">–</div><div class="sub">average over last 5 s</div></div>
+    <div class="card"><div class="label">Average latency</div>
+      <div class="value" id="lat">–</div><div class="sub">heartbeat round trip, last 100</div></div>
+    <div class="card"><div class="label">Total messages</div>
+      <div class="value" id="total">–</div><div class="sub" id="uptime"></div></div>
+  </div>
+
+  <script>
+    // Fetch the numbers every second and update the page (no reload needed)
+    const $ = id => document.getElementById(id);
+    async function refresh() {
+      try {
+        const m = await (await fetch("/metrics.json", { cache: "no-store" })).json();
+        $("active").textContent = m.active_total;
+        $("per-proto").textContent = `Protocol A: ${m.active.A ?? 0} · Protocol B: ${m.active.B ?? 0}`;
+        $("mps").textContent = m.msgs_per_sec;
+        $("bps").textContent = m.bytes_per_sec;
+        $("lat").textContent = m.avg_latency_ms === null ? "–" : `${m.avg_latency_ms} ms`;
+        $("total").textContent = m.total_messages;
+        $("uptime").textContent = `server up ${m.uptime_s} s`;
+        $("updated").textContent = "live · updated " + new Date().toLocaleTimeString();
+        $("updated").className = "";
+      } catch {
+        $("updated").textContent = "server not reachable";
+        $("updated").className = "down";
+      }
+    }
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
