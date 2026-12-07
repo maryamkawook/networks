@@ -3,6 +3,9 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 app = FastAPI()
+from server import store, auth
+store.init_db()
+app.include_router(auth.router)
 clients = set()  # all currently connected phones
 
 @app.get("/")
