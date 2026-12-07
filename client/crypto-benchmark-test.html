@@ -1,0 +1,221 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Encryption Benchmark</title>
+
+    <script src="sodium.js"></script>
+    <script src="crypto.js"></script>
+    <script src="crypto-benchmark.js"></script>
+</head>
+
+<body>
+
+<h1>Person 2 - Encryption Benchmark</h1>
+
+<button id="run" onclick="runBenchmark()">
+    Run Benchmark
+</button>
+
+<pre id="results"></pre>
+
+<script>
+async function runBenchmark() {
+    const output = document.getElementById("results");
+    const button = document.getElementById("run");
+
+    button.disabled = true;
+    output.textContent = "Running benchmark...\n\n";
+
+    function log(message) {
+        output.textContent += message + "\n";
+    }
+
+    try {
+        await initCrypto();
+
+        const alice = await deriveKeys(
+            "alice", "AlicePassword123"
+        );
+
+        const bob = await deriveKeys(
+            "bob", "BobPassword123"
+        );
+
+        const message = "A".repeat(100);
+        const count = 20;
+
+        const results = {};
+
+        // Warm up encryption before measuring.
+        for (let i = 0; i < 5; i++) {
+            const body = await encrypt(
+                bob.public_key,
+                message,
+                alice.private_key
+            );
+
+            await decrypt(
+                body,
+                alice.public_key,
+                bob.private_key
+            );
+        }
+
+        for (const mode of [
+            "encrypted", "unencrypted"
+        ]) {
+            const preparationTimes = [];
+            const readingTimes = [];
+            const sizes = [];
+
+            let successful = 0;
+
+            const directions = [
+                [alice, bob],
+                [bob, alice]
+            ];
+
+            for (const [sender, receiver] of directions) {
+                for (let i = 0; i < count; i++) {
+
+                    const prepared =
+                        await prepareBenchmarkMessage(
+                            receiver.public_key,
+                            message,
+                            sender.private_key,
+                            mode
+                        );
+
+                    const received =
+                        await readBenchmarkMessage(
+                            prepared.body,
+                            sender.public_key,
+                            receiver.private_key,
+                            mode
+                        );
+
+                    preparationTimes.push(
+                        prepared.processing_ms
+                    );
+
+                    readingTimes.push(
+                        received.processing_ms
+                    );
+
+                    sizes.push(prepared.body_bytes);
+
+                    if (received.text === message) {
+                        successful++;
+                    }
+                }
+            }
+
+            results[mode] = {
+                successful: successful,
+                averagePreparation:
+                    calculateAverage(preparationTimes),
+                averageReading:
+                    calculateAverage(readingTimes),
+                averageSize:
+                    calculateAverage(sizes)
+            };
+
+            const r = results[mode];
+
+            log(mode.toUpperCase() + " MODE");
+            log("-----------------------------");
+
+            log("Messages tested: " + count * 2);
+
+            log(
+                "Successful messages: " +
+                r.successful + "/" + count * 2
+            );
+
+            log(
+                "Average preparation time: " +
+                r.averagePreparation.toFixed(4) +
+                " ms"
+            );
+
+            log(
+                "Average reading time: " +
+                r.averageReading.toFixed(4) +
+                " ms"
+            );
+
+            log(
+                "Average body size: " +
+                r.averageSize.toFixed(2) +
+                " bytes"
+            );
+
+            log("");
+        }
+
+        const encrypted = results.encrypted;
+        const unencrypted = results.unencrypted;
+
+        const overhead = calculateSizeOverhead(
+            encrypted.averageSize,
+            unencrypted.averageSize
+        );
+
+        log("PERFORMANCE COMPARISON");
+        log("-----------------------------");
+
+        log("Original message size: 100 bytes");
+
+        log(
+            "Additional encrypted body bytes: " +
+            (
+                encrypted.averageSize -
+                unencrypted.averageSize
+            ).toFixed(2)
+        );
+
+        log(
+            "Size overhead: " +
+            overhead.toFixed(2) + "%"
+        );
+
+        log(
+            "Additional preparation time: " +
+            (
+                encrypted.averagePreparation -
+                unencrypted.averagePreparation
+            ).toFixed(4) + " ms"
+        );
+
+        log(
+            "Additional reading time: " +
+            (
+                encrypted.averageReading -
+                unencrypted.averageReading
+            ).toFixed(4) + " ms"
+        );
+
+        const passed =
+            encrypted.successful === count * 2 &&
+            unencrypted.successful === count * 2;
+
+        log(
+            passed
+                ? "\nPASS: All 80 messages recovered correctly."
+                : "\nFAIL: Some messages were incorrect."
+        );
+
+        log("\nBenchmark completed.");
+
+    } catch (error) {
+        log("ERROR: " + error.message);
+    } finally {
+        button.disabled = false;
+    }
+}
+</script>
+
+</body>
+</html>
