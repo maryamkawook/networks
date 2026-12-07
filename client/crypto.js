@@ -163,3 +163,68 @@ async function decrypt(body, peerPublicKey, myPrivateKey) {
         sodium.memzero(sharedKey);
     }
 }
+
+
+
+// Cache public keys in memory.
+const publicKeyCache = new Map();
+
+// Retrieve a user's public key.
+async function getPublicKey(username) {
+    username = username.trim();
+
+    if (!username) {
+        throw new Error("Username is required");
+    }
+
+    // Return our own public key if requested.
+    if (window.session &&
+        username === window.session.username) {
+        return window.session.publicKey;
+    }
+
+    // Use the cached key if available.
+    if (publicKeyCache.has(username)) {
+        return publicKeyCache.get(username);
+    }
+
+    // Otherwise, request the key from the server.
+    const response = await fetch(
+        "/pubkey/" + encodeURIComponent(username)
+    );
+
+    if (!response.ok) {
+        throw new Error(
+            "Could not retrieve public key for " + username
+        );
+    }
+
+    const data = await response.json();
+
+    if (data.username !== username ||
+        typeof data.public_key !== "string") {
+        throw new Error("Invalid public key response");
+    }
+
+    // Validate the public key.
+    const sodium = await initCrypto();
+
+    const keyBytes = sodium.from_base64(
+        data.public_key,
+        sodium.base64_variants.ORIGINAL
+    );
+
+    if (keyBytes.length !== sodium.crypto_box_PUBLICKEYBYTES) {
+        throw new Error("Invalid public key length");
+    }
+
+    // Save the key for future messages.
+    publicKeyCache.set(username, data.public_key);
+
+    return data.public_key;
+}
+
+// Clear cached keys when a new login occurs.
+window.addEventListener("logged-in", function () {
+    publicKeyCache.clear();
+});
