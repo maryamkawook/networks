@@ -228,3 +228,52 @@ async function getPublicKey(username) {
 window.addEventListener("logged-in", function () {
     publicKeyCache.clear();
 });
+
+
+
+// Encrypt a message for a recipient.
+async function encryptForUser(username, text) {
+    const session = window.session;
+
+    if (!session || !session.privateKey) {
+        throw new Error("You must log in first");
+    }
+
+    const peerPublicKey = await getPublicKey(username);
+
+    return encrypt(
+        peerPublicKey,
+        text,
+        session.privateKey
+    );
+}
+
+
+// Decrypt a received or previously sent message.
+async function decryptMessage(msg) {
+    const session = window.session;
+
+    if (!session || !session.privateKey) {
+        throw new Error("You must log in first");
+    }
+
+    const me = session.username;
+
+    // Make sure the message belongs to this user.
+    if (msg.from !== me && msg.to !== me) {
+        throw new Error("Message does not belong to this user");
+    }
+
+    // Identify the other person in the conversation.
+    const peer = msg.from === me
+        ? msg.to
+        : msg.from;
+
+    const peerPublicKey = await getPublicKey(peer);
+
+    return decrypt(
+        msg.body,
+        peerPublicKey,
+        session.privateKey
+    );
+}
