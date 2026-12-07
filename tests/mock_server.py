@@ -1,128 +1,63 @@
-"""tests/mock_server.py — TEST server that speaks the team's JSON format.
+"""tests/mock_server.py — TEST server for trying the app before the real one is finished.
 
-Lets Person 4 test the UI, reconnect, metrics and heartbeat before the real
-server is finished. Keeps messages in memory only (lost on restart), no
-encryption, no login. NOT the real server.
+Runs the team's REAL code (protocols/ws.py, server/protocols/http.py,
+server/router.py, Person 4's metrics + heartbeat), with two temporary stand-ins
+for Person 1's parts that don't exist yet:
+  * store: messages kept in memory (lost when the server stops)
+  * auth:  the token IS the username, so  ?user=alice  logs you in as alice
 
 Run from the repo root (the folder with client/ and server/):
     uvicorn tests.mock_server:app --host 0.0.0.0 --port 8000
-Then open  http://<laptop-IP>:8000/?user=alice   and   /metrics
+Then open:
+    http://<laptop-IP>:8000/?user=alice                  Protocol A (WebSocket)
+    http://<laptop-IP>:8000/?user=bob&protocol=http      Protocol B (HTTP long-polling)
+    http://<laptop-IP>:8000/metrics
 """
-import asyncio
-import json
-import time
-from contextlib import asynccontextmanager
+import sys
+import types
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
-
-from server.metrics import Metrics
-from server.stability import Heartbeat
-
-metrics = Metrics()
-heartbeat = Heartbeat(metrics, interval=3, timeout=10)
+# ---------- temporary stand-ins for Person 1's store and auth ----------
+_messages = []        # saved messages, in id order
+_by_cmid = {}         # client_msg_id -> id, so a resent message is saved only once
 
 
-@asynccontextmanager
-async def lifespan(app):
-    task = asyncio.create_task(heartbeat.run())   # start the heartbeat with the server
-    yield
-    task.cancel()
-
-app = FastAPI(lifespan=lifespan)
-
-messages = []   # every stored message, in id order
-by_cmid = {}    # client_msg_id -> stored message (so a resend isn't stored twice)
-online = {}     # username -> set of that user's open sockets
-owner = {}      # socket -> username
+def save_message(msg):
+    if msg["client_msg_id"] in _by_cmid:
+        return _by_cmid[msg["client_msg_id"]]
+    new_id = len(_messages) + 1
+    _messages.append({"id": new_id, **{k: msg[k] for k in ("from", "to", "body", "sent_at", "server_ts")}})
+    _by_cmid[msg["client_msg_id"]] = new_id
+    return new_id
 
 
-@app.get("/")
-def index():
-    return FileResponse("client/index.html")
-
-@app.get("/ui.js")
-def ui_js():
-    return FileResponse("client/ui.js", media_type="text/javascript")
-
-@app.get("/metrics")
-def metrics_page():
-    return FileResponse("server/metrics.html")
-
-@app.get("/metrics.json")
-def metrics_json():
-    return metrics.snapshot()
+def messages_since(user, last_id):
+    return [m for m in _messages if m["id"] > last_id and user in (m["from"], m["to"])]
 
 
-async def safe_send(ws, obj):
-    """Send to one socket; if it's dead, drop it without affecting anyone else."""
-    try:
-        await asyncio.wait_for(ws.send_text(json.dumps(obj, ensure_ascii=False)), timeout=2)
-    except Exception:
-        await drop(ws)
+def user_from_token(token):
+    return token or None
 
 
-async def drop(ws):
-    """Remove a connection everywhere. Safe to call more than once."""
-    user = owner.pop(ws, None)
-    if user is not None:
-        online.get(user, set()).discard(ws)
-    heartbeat.remove(ws)
-    metrics.disconnected(ws)
-    try:
-        await ws.close()
-    except Exception:
-        pass
+store = types.ModuleType("server.store")
+store.save_message, store.messages_since = save_message, messages_since
+auth = types.ModuleType("server.auth")
+auth.user_from_token = user_from_token
 
+import server  # noqa: E402  (the server/ folder)
+sys.modules["server.store"], sys.modules["server.auth"] = store, auth
+server.store, server.auth = store, auth
 
-@app.websocket("/ws")
-async def ws_endpoint(ws: WebSocket, user: str = "guest"):
-    await ws.accept()
-    owner[ws] = user
-    online.setdefault(user, set()).add(ws)
-    metrics.connected(ws, "A")
-    heartbeat.add(ws, send_ping=lambda: ws.send_text('{"type":"ping"}'),
-                  drop=lambda: drop(ws))
-    try:
-        while True:
-            raw = await ws.receive_text()
-            heartbeat.seen(ws)
-            try:
-                await handle(ws, user, raw)
-            except Exception as e:          # one bad message never kills the connection
-                print(f"[server] bad frame from {user}: {e}")
-    except (WebSocketDisconnect, RuntimeError):
-        pass
-    finally:
-        await drop(ws)                      # one client leaving doesn't affect others
+# ---------- the real app pieces ----------
+from fastapi import FastAPI                                  # noqa: E402
+from fastapi.staticfiles import StaticFiles                  # noqa: E402
 
+from protocols import ws                                     # noqa: E402  Protocol A
+from server.protocols import http                            # noqa: E402  Protocol B
+from server.metrics import metrics_router                    # noqa: E402  /metrics page
 
-async def handle(ws, user, raw):
-    m = json.loads(raw)
-    kind = m.get("type")
-
-    if kind == "pong":
-        heartbeat.pong(ws)
-
-    elif kind == "send":
-        metrics.message(len(raw.encode("utf-8")))
-        cmid = m["client_msg_id"]
-        stored = by_cmid.get(cmid)
-        if stored is None:                  # first time we see this message
-            stored = {"type": "msg", "id": len(messages) + 1, "from": user, "to": m["to"],
-                      "body": m["body"], "sent_at": m.get("sent_at", 0),
-                      "server_ts": int(time.time() * 1000)}
-            messages.append(stored)
-            by_cmid[cmid] = stored
-            for c in list(online.get(m["to"], ())):     # recipient's devices only
-                await safe_send(c, stored)
-            for c in list(online.get(user, ())):        # sender's other devices
-                if c is not ws:
-                    await safe_send(c, stored)
-        await safe_send(ws, {"type": "ack", "client_msg_id": cmid, "id": stored["id"]})
-
-    elif kind == "sync":
-        since = int(m.get("since", 0))
-        for s in messages:
-            if s["id"] > since and user in (s["from"], s["to"]):
-                await safe_send(ws, s)
+app = FastAPI()
+app.include_router(ws.router)
+app.include_router(http.router)
+app.include_router(metrics_router)
+# Serve the client folder (index.html, ui.js, transports/). Must be added LAST.
+app.mount("/", StaticFiles(directory="client", html=True), name="client")

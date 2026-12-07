@@ -1,27 +1,25 @@
 // client/ui.js — chat UI + connection stability (Person 4)
 //
-// Message format (agreed by the team):
-//   phone -> server  {"type":"send", "client_msg_id", "to", "body":{"nonce","ciphertext"}, "sent_at"}
-//                    {"type":"sync", "since": <last message id seen>}
-//                    {"type":"pong"}
-//   server -> phone  {"type":"msg", "id", "from", "to", "body", "sent_at", "server_ts"}
-//                    {"type":"ack", "client_msg_id", "id"}
-//                    {"type":"ping"}
+// Talks to the server ONLY through the team's transports (transports/ws.js and
+// transports/http.js), so the same UI works on Protocol A and Protocol B.
+// Pick the protocol with ?protocol=http in the URL (default: WebSocket).
+//
+// Events the transport hands us:
+//   {"type":"msg", "id", "from", "to", "body", "sent_at", "server_ts"}
+//   {"type":"ack", "client_msg_id", "id"}
+//   {"type":"ping"}            (WebSocket heartbeat; the transport already answered it)
+//   {"type":"connected"} / {"type":"disconnected"}
+//   {"type":"error", "error"}
 
 // =====================================================================
-// HOOKS — the parts other teammates own. Replace these when theirs are ready.
+// HOOKS — parts other teammates own. Replace these when theirs are ready.
 // =====================================================================
+const params = new URLSearchParams(location.search);
 
-// Who am I? For testing: open  http://<laptop-IP>:8000/?user=alice
-// TODO(login teammate): take the username from the real login instead.
-const ME = new URLSearchParams(location.search).get("user") || prompt("Your username") || "guest";
-
-// WebSocket address. TODO(server teammate): change if the server identifies
-// users another way (token, login message, ...).
-function wsUrl() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/ws?user=${encodeURIComponent(ME)}`;
-}
+// TODO(login teammate): take both from the real login screen.
+// For testing: http://<laptop-IP>:8000/?user=alice   (test server: token = username)
+const ME    = params.get("user") || prompt("Your username") || "guest";
+const TOKEN = params.get("token") || ME;
 
 // TODO(encryption teammate): replace these two with the real E2E functions.
 // Placeholder = base64 only (NOT encryption), so the UI can be tested now.
@@ -47,106 +45,149 @@ function b64decode(b64) {
 // =====================================================================
 // STATE
 // =====================================================================
+const transport = pickTransport();   // from transports/http.js: WsTransport or HttpTransport
 const chats   = new Map();   // contact name -> array of {text, mine, id, cmid, pending}
 const unread  = new Map();   // contact name -> number of unread messages
 const shown   = new Set();   // server ids already on screen -> no duplicates
-const outbox  = new Map();   // client_msg_id -> frame, kept until the server acks it
+const outbox  = new Map();   // client_msg_id -> {frame, lastTry}; kept until the server acks it
 let lastId    = 0;           // highest message id received; used for "sync since"
 let current   = null;        // contact whose chat is open (null = contacts list)
-let ws        = null;
-let lastHeard = 0;           // time of the last frame from the server
+let lastHeard = 0;           // time of the last ping/message from the server
+let gotPings  = false;       // only WebSocket sends pings; the dead-link check needs them
+let retryTimer = null;
 
 const HEARTBEAT_TIMEOUT = 10000;  // server pings every ~3 s; 10 s of silence = dead link
 const RETRY_DELAY       = 2000;
+const RESEND_AFTER      = 3000;   // resend an unacked message if 3 s passed with no ack
 
 // =====================================================================
-// CONNECTION: connect, heartbeat, reconnect
+// CONNECTION: connect, notice dead links, reconnect, resend
 // =====================================================================
 function connect() {
-  // Don't open a second socket if one is already opening or open
-  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-
-  ws = new WebSocket(wsUrl());
-
-  ws.onopen = () => {
-    lastHeard = Date.now();
-    setStatus(true);
-    // 1) Resend everything the server never acked (it ignores duplicates by client_msg_id).
-    //    Sent BEFORE sync so the acks arrive first and our own synced copies are skipped.
-    for (const frame of outbox.values()) ws.send(JSON.stringify(frame));
-    // 2) Ask for everything we missed while offline.
-    ws.send(JSON.stringify({ type: "sync", since: lastId }));
-  };
-
-  // Handle frames one at a time, in order (decrypting is async and could reorder them)
-  let queue = Promise.resolve();
-  ws.onmessage = e => {
-    lastHeard = Date.now();
-    queue = queue.then(() => handleFrame(e.data)).catch(err => console.error("bad frame", err));
-  };
-
-  ws.onclose = () => {
-    setStatus(false);
-    setTimeout(connect, RETRY_DELAY);    // keep trying until the server is back
-  };
-  ws.onerror = () => ws.close();          // onclose then schedules the retry
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  setStatus(false, "connecting…");
+  transport.connect(TOKEN, lastId);   // the transport sends "sync since lastId" for us
+  if (transport.name === "http") setStatus(true);   // HTTP has no handshake; its errors set offline
 }
 
-// Throw away the current socket and open a fresh one
+// Throw away the current connection and open a fresh one
 function reconnectNow() {
-  const old = ws;
-  ws = null;
-  if (old) { old.onclose = null; old.onmessage = null; try { old.close(); } catch {} }
-  setStatus(false);
+  if (transport.close) transport.close();
   connect();
 }
 
-// Phones often don't notice a dead connection (e.g. after airplane mode),
-// so we also check: no ping for 10 s means the link is dead -> reconnect.
+// After a drop, try again in RETRY_DELAY (only one retry waiting at a time)
+function scheduleReconnect() {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => { retryTimer = null; connect(); }, RETRY_DELAY);
+}
+
+// Every 2 s: (1) dead-link check, (2) resend anything still unacked.
 setInterval(() => {
-  if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastHeard > HEARTBEAT_TIMEOUT) {
+  // Phones often don't notice a dead WebSocket (e.g. airplane mode), so if pings
+  // stopped arriving for 10 s, treat the link as dead and reconnect.
+  if (gotPings && Date.now() - lastHeard > HEARTBEAT_TIMEOUT) {
+    gotPings = false;           // wait for pings on the new connection before checking again
     reconnectNow();
   }
+  flushOutbox();
 }, 2000);
 
 // Network came back (airplane mode off, Wi-Fi rejoined) -> reconnect + sync immediately
 window.addEventListener("online", reconnectNow);
 window.addEventListener("offline", () => setStatus(false));
-// Phone unlocked / tab brought back -> make sure we're still connected
+// Phone unlocked / tab brought back -> reconnect if the link went quiet meanwhile
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" &&
-      (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastHeard > HEARTBEAT_TIMEOUT)) {
+  if (document.visibilityState === "visible" && gotPings &&
+      Date.now() - lastHeard > HEARTBEAT_TIMEOUT) {
     reconnectNow();
   }
 });
 
-async function handleFrame(raw) {
-  const m = JSON.parse(raw);
-
-  if (m.type === "ping") {                       // heartbeat: answer straight away
-    ws.send(JSON.stringify({ type: "pong" }));
-    return;
+// Send every unacked message that hasn't been tried in the last RESEND_AFTER ms.
+// The server ignores a client_msg_id it already saved, so resending is always safe.
+async function flushOutbox(force = false) {
+  const now = Date.now();
+  for (const item of outbox.values()) {
+    if (!force && now - item.lastTry < RESEND_AFTER) continue;
+    item.lastTry = now;
+    await transport.send(item.frame);   // false = not connected yet; we'll try again later
   }
+}
 
-  if (m.type === "ack") {                        // server saved our message
-    const frame = outbox.get(m.client_msg_id);
-    outbox.delete(m.client_msg_id);
-    shown.add(m.id);                             // so the synced copy isn't shown again
-    if (frame) markDelivered(frame.to, m.client_msg_id, m.id);
-    return;
-  }
+// Handle events one at a time, in order (decrypting is async and could reorder them)
+let queue = Promise.resolve();
+transport.onMessage(env => {
+  queue = queue.then(() => handleEvent(env)).catch(err => console.error("bad event", err));
+});
 
-  if (m.type === "msg") {
-    if (shown.has(m.id)) return;                 // already on screen -> ignore duplicate
-    shown.add(m.id);
-    lastId = Math.max(lastId, m.id);
-    const mine = m.from === ME;
-    const contact = mine ? m.to : m.from;
-    let text;
-    try { text = await decryptFrom(m); }
-    catch { text = "[could not decrypt message]"; }
-    addMessage(contact, { text, mine, id: m.id, pending: false });
+async function handleEvent(env) {
+  switch (env.type) {
+    case "connected":
+      setStatus(true);
+      lastHeard = Date.now();
+      flushOutbox(true);                 // resend everything unacked straight away
+      return;
+
+    case "disconnected":
+      setStatus(false);
+      gotPings = false;
+      if (transport.name !== "http") scheduleReconnect();   // HTTP retries by itself
+      return;
+
+    case "ping":                         // heartbeat (already answered by the transport)
+      gotPings = true;
+      lastHeard = Date.now();
+      setStatus(true);
+      return;
+
+    case "ack":                          // server saved our message
+      lastHeard = Date.now();
+      setStatus(true);
+      confirmSent(env.client_msg_id, env.id);
+      return;
+
+    case "msg":
+      lastHeard = Date.now();
+      setStatus(true);
+      if (shown.has(env.id)) return;     // already on screen -> ignore duplicate
+      lastId = Math.max(lastId, env.id);
+      if (env.from === ME && matchOwnMessage(env)) return;   // our own message coming back
+      shown.add(env.id);
+      const mine = env.from === ME;
+      let text;
+      try { text = await decryptFrom(env); }
+      catch { text = "[could not decrypt message]"; }
+      addMessage(mine ? env.to : env.from, { text, mine, id: env.id, pending: false });
+      return;
+
+    case "error":
+      console.warn("server error:", env.error);
+      return;
   }
+}
+
+// The server sends our own message back to us (for our other devices), sometimes
+// before the ack. If it's one we're still waiting on, just mark it delivered
+// instead of showing it a second time.
+function matchOwnMessage(env) {
+  for (const [cmid, item] of outbox) {
+    const f = item.frame;
+    if (cmid === env.client_msg_id ||
+        (f.to === env.to && f.body.ciphertext === env.body.ciphertext)) {
+      confirmSent(cmid, env.id);
+      return true;
+    }
+  }
+  return false;
+}
+
+function confirmSent(cmid, id) {
+  const item = outbox.get(cmid);
+  outbox.delete(cmid);
+  shown.add(id);                         // so a later synced copy isn't shown again
+  if (item) markDelivered(item.frame.to, cmid, id);
 }
 
 // =====================================================================
@@ -154,7 +195,7 @@ async function handleFrame(raw) {
 // =====================================================================
 async function sendMessage() {
   const box = document.getElementById("msg");
-  const text = box.value;                        // sent exactly as typed (no trimming)
+  const text = box.value;                // sent exactly as typed (no trimming)
   if (!current || text.trim() === "") return;
   box.value = "";
   box.focus();
@@ -166,16 +207,17 @@ async function sendMessage() {
     body: await encryptFor(current, text),
     sent_at: Date.now(),
   };
-  outbox.set(frame.client_msg_id, frame);        // kept until acked, resent after reconnect
+  outbox.set(frame.client_msg_id, { frame, lastTry: Date.now() });   // kept until acked
   addMessage(current, { text, mine: true, cmid: frame.client_msg_id, pending: true });
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
+  await transport.send(frame);           // if offline, flushOutbox() resends it later
 }
 
 // crypto.randomUUID() only works on https/localhost, not on phones over http://IP,
 // so build the id from getRandomValues (which works everywhere).
 function newId() {
   const b = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  const h = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 // =====================================================================
@@ -183,8 +225,8 @@ function newId() {
 // =====================================================================
 const $ = id => document.getElementById(id);
 
-function setStatus(online) {
-  $("status").textContent = online ? "online" : "offline";
+function setStatus(online, label) {
+  $("status").textContent = label || (online ? "online" : "offline");
   $("status").className = online ? "online" : "offline";
 }
 
@@ -262,7 +304,7 @@ function openChat(name) {
 
 function showContacts() {
   current = null;
-  $("title").textContent = `Chats (${ME})`;
+  $("title").textContent = `Chats (${ME}, ${transport.name})`;
   $("back").classList.add("hidden");
   $("chat-screen").classList.add("hidden");
   $("contacts-screen").classList.remove("hidden");

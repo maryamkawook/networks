@@ -15,6 +15,9 @@ Everything runs on one asyncio event loop, so no locks are needed.
 import time
 from collections import deque
 
+from fastapi import APIRouter
+from fastapi.responses import FileResponse
+
 
 class Metrics:
     WINDOW = 5.0              # seconds used for the per-second rates
@@ -58,3 +61,20 @@ class Metrics:
             "total_messages": self.total_messages,
             "uptime_s": int(time.time() - self.started),
         }
+
+
+# One shared instance: ws.py, http.py and server.py all import this same object.
+metrics = Metrics()
+
+# The /metrics page and its data. server.py only needs: app.include_router(metrics_router)
+metrics_router = APIRouter()
+
+
+@metrics_router.get("/metrics")
+def metrics_page():
+    return FileResponse("server/metrics.html")
+
+
+@metrics_router.get("/metrics.json")
+def metrics_json():
+    return metrics.snapshot()
