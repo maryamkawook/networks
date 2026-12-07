@@ -88,3 +88,78 @@ async function deriveKeys(username, password) {
     return result;
 }
 
+
+
+// Encrypt a message using the recipient's public key.
+async function encrypt(peerPublicKey, text, myPrivateKey) {
+    const sodium = await initCrypto();
+    const variant = sodium.base64_variants.ORIGINAL;
+
+    const publicKey = sodium.from_base64(
+        peerPublicKey, variant
+    );
+
+    // Generate the shared secret key.
+    const sharedKey = sodium.crypto_box_beforenm(
+        publicKey, myPrivateKey
+    );
+
+    try {
+        // Generate a fresh random nonce.
+        const nonce = sodium.randombytes_buf(
+            sodium.crypto_box_NONCEBYTES
+        );
+
+        // Encrypt and authenticate the message.
+        const ciphertext = sodium.crypto_box_easy_afternm(
+            sodium.from_string(text),
+            nonce,
+            sharedKey
+        );
+
+        // Return the agreed message body format.
+        return {
+            nonce: sodium.to_base64(nonce, variant),
+            ciphertext: sodium.to_base64(
+                ciphertext, variant
+            )
+        };
+    } finally {
+        sodium.memzero(sharedKey);
+    }
+}
+
+
+// Decrypt a message using the other user's public key.
+async function decrypt(body, peerPublicKey, myPrivateKey) {
+    const sodium = await initCrypto();
+    const variant = sodium.base64_variants.ORIGINAL;
+
+    const publicKey = sodium.from_base64(
+        peerPublicKey, variant
+    );
+
+    const sharedKey = sodium.crypto_box_beforenm(
+        publicKey, myPrivateKey
+    );
+
+    try {
+        const nonce = sodium.from_base64(
+            body.nonce, variant
+        );
+
+        const ciphertext = sodium.from_base64(
+            body.ciphertext, variant
+        );
+
+        const plaintext = sodium.crypto_box_open_easy_afternm(
+            ciphertext,
+            nonce,
+            sharedKey
+        );
+
+        return sodium.to_string(plaintext);
+    } finally {
+        sodium.memzero(sharedKey);
+    }
+}
