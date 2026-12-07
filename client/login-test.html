@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Person 1: test page for the login screen only. Open http://localhost:8000/login-test.html -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Login test</title>
+</head>
+<body>
+  <p id="result">Not logged in yet.</p>
+
+  <script src="sodium.js"></script>
+  <script src="crypto.js"></script>
+  <script src="login.js"></script>
+  <script>
+    window.addEventListener("logged-in", function (e) {
+      document.getElementById("result").textContent =
+        "Logged in as " + e.detail.username + ". Token: " + e.detail.token.slice(0, 12) + "...";
+    });
+  </script>
+</body>
+</html>
