@@ -81,15 +81,18 @@ def _row_to_msg(row):
     }
 
 
-def save_message(msg, sender):
+def save_message(msg):
     """
-    Save a 'send' message from `sender` and return it as a 'msg' (with its new id).
+    Save a message and return its id (the server's message number).
+
+    `msg` is built by Person 3's router.py and has:
+        client_msg_id, from, to, body, sent_at, server_ts
 
     The message is written to disk BEFORE the server acks it, so a server
     restart never loses an accepted message.
 
     If the same client_msg_id was already saved (the phone resent it),
-    nothing new is stored and the existing message is returned instead.
+    nothing new is stored and the existing id is returned instead.
     """
     with _connect() as conn:
         conn.execute(
@@ -98,17 +101,17 @@ def save_message(msg, sender):
                VALUES (?, ?, ?, ?, ?, ?)""",
             (
                 msg["client_msg_id"],
-                sender,
+                msg["from"],
                 msg["to"],
                 json.dumps(msg["body"]),
                 msg.get("sent_at"),
-                int(time.time() * 1000),
+                msg.get("server_ts") or int(time.time() * 1000),
             ),
         )
         row = conn.execute(
-            "SELECT * FROM messages WHERE client_msg_id = ?", (msg["client_msg_id"],)
+            "SELECT id FROM messages WHERE client_msg_id = ?", (msg["client_msg_id"],)
         ).fetchone()
-    return _row_to_msg(row)
+    return row["id"]
 
 
 def messages_since(username, last_id):
