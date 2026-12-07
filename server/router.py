@@ -12,6 +12,7 @@ Message format (see README):
 """
 import asyncio
 import time
+import os
 
 from server import store  # Person 1: save_message(msg) -> id, messages_since(user, last_id) -> list
 
@@ -30,17 +31,40 @@ def register_push_listener(cb):
     _push_listeners.append(cb)
 
 
+
 def validate_send(env: dict) -> str | None:
-    """Return an error string if the envelope is malformed, else None."""
+    """Validate encrypted and controlled benchmark messages."""
+
     if env.get("type") != "send":
         return "type must be 'send'"
+
     for field in REQUIRED_SEND_FIELDS:
         if field not in env:
             return f"missing field: {field}"
+
     body = env["body"]
-    if not isinstance(body, dict) or "ciphertext" not in body:
-        return "body must be {nonce, ciphertext}"
-    return None
+
+    if not isinstance(body, dict):
+        return "body must be an object"
+
+    # Normal encrypted messages.
+    if (
+        set(body.keys()) == {"nonce", "ciphertext"}
+        and isinstance(body["nonce"], str)
+        and isinstance(body["ciphertext"], str)
+    ):
+        return None
+
+    # Unencrypted messages are allowed only during benchmarks.
+    if (
+        os.getenv("ALLOW_PLAINTEXT_BENCHMARK") == "1"
+        and set(body.keys()) == {"plaintext"}
+        and isinstance(body["plaintext"], str)
+    ):
+        return None
+
+    return "Invalid message body"
+
 
 
 async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
