@@ -1,0 +1,170 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Encryption Tests</title>
+    <script src="sodium.js"></script>
+    <script src="crypto.js"></script>
+</head>
+
+<body>
+    <h1>Person 2 - Encryption Tests</h1>
+
+    <button onclick="runTests()">Run Tests</button>
+
+    <pre id="results"></pre>
+
+    <script>
+        async function runTests() {
+            const output = document.getElementById("results");
+            output.textContent = "Running tests...\n\n";
+
+            function log(message) {
+                output.textContent += message + "\n";
+            }
+
+            function check(name, condition) {
+                log((condition ? "PASS: " : "FAIL: ") + name);
+            }
+
+            try {
+                await initCrypto();
+                log("PASS: Libsodium initialized");
+
+                const alice = await deriveKeys(
+                    "alice", "AlicePassword123"
+                );
+
+                const bob = await deriveKeys(
+                    "bob", "BobPassword123"
+                );
+
+                const aliceAgain = await deriveKeys(
+                    "alice", "AlicePassword123"
+                );
+
+                check(
+                    "Same credentials generate same public key",
+                    alice.public_key === aliceAgain.public_key
+                );
+
+                const aliceDifferent = await deriveKeys(
+                    "alice", "DifferentPassword123"
+                );
+
+                check(
+                    "Different password generates different key",
+                    alice.public_key !== aliceDifferent.public_key
+                );
+
+                const messages = [
+                    "Hello Bob!",
+                    "مرحبا كيف حالك؟",
+                    'Quotes: "Hello"',
+                    "Line 1\nLine 2\tTab",
+                    "Backslash: \\",
+                    "Hello 😊"
+                ];
+
+                for (const message of messages) {
+                    const encrypted = await encrypt(
+                        bob.public_key,
+                        message,
+                        alice.private_key
+                    );
+
+                    const decrypted = await decrypt(
+                        encrypted,
+                        alice.public_key,
+                        bob.private_key
+                    );
+
+                    check(
+                        "Message: " + JSON.stringify(message),
+                        decrypted === message
+                    );
+                }
+
+                const first = await encrypt(
+                    bob.public_key,
+                    "Same message",
+                    alice.private_key
+                );
+
+                const second = await encrypt(
+                    bob.public_key,
+                    "Same message",
+                    alice.private_key
+                );
+
+                check(
+                    "Random nonce",
+                    first.nonce !== second.nonce
+                );
+
+                check(
+                    "Different ciphertext",
+                    first.ciphertext !== second.ciphertext
+                );
+
+                const history = await decrypt(
+                    first,
+                    bob.public_key,
+                    aliceAgain.private_key
+                );
+
+                check(
+                    "Sender can decrypt history on another login",
+                    history === "Same message"
+                );
+
+                try {
+                    await decrypt(
+                        first,
+                        alice.public_key,
+                        aliceDifferent.private_key
+                    );
+
+                    log("FAIL: Wrong key was accepted");
+
+                } catch (error) {
+                    log("PASS: Wrong key rejected");
+                }
+
+                const sodium = await initCrypto();
+                const variant = sodium.base64_variants.ORIGINAL;
+
+                const modified = sodium.from_base64(
+                    first.ciphertext, variant
+                );
+
+                modified[0] ^= 1;
+
+                try {
+                    await decrypt(
+                        {
+                            nonce: first.nonce,
+                            ciphertext: sodium.to_base64(
+                                modified, variant
+                            )
+                        },
+                        alice.public_key,
+                        bob.private_key
+                    );
+
+                    log("FAIL: Modified ciphertext accepted");
+
+                } catch (error) {
+                    log("PASS: Modified ciphertext rejected");
+                }
+
+                log("\nTesting completed.");
+
+            } catch (error) {
+                log("ERROR: " + error.message);
+            }
+        }
+    </script>
+</body>
+</html>
