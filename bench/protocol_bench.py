@@ -6,8 +6,9 @@ same size over each protocol, and measures:
   - latency: time from send to the receiver getting the msg (ms)
   - bytes per message on the wire, including HTTP headers / WebSocket frame header
 
-Usage (server must be running, both users already registered):
-  python bench/protocol_bench.py --host 192.168.x.x:8000 --sender-token T1 --receiver-token T2 --to bob
+Usage (server must be running):
+  python bench/protocol_bench.py --host 127.0.0.1:8000
+The script registers/logs in two test users (bench_sender, bench_receiver) by itself.
 Requires: pip install httpx websockets
 """
 import argparse
@@ -81,17 +82,27 @@ async def bench_http(host, s_tok, r_tok, to, n):
     return lat, size
 
 
+def login_test_users(host):
+    """Register (if needed) and log in two test users. Returns (sender_token, receiver_token)."""
+    tokens = []
+    for user in ("bench_sender", "bench_receiver"):
+        creds = {"username": user, "auth_hash": "bench-only-" + user}
+        httpx.post(f"http://{host}/register", json={**creds, "public_key": "bench"})  # 409 if exists: fine
+        r = httpx.post(f"http://{host}/login", json=creds)
+        r.raise_for_status()
+        tokens.append(r.json()["token"])
+    return tokens
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", required=True)
-    ap.add_argument("--sender-token", required=True)
-    ap.add_argument("--receiver-token", required=True)
-    ap.add_argument("--to", required=True, help="receiver username")
-    ap.add_argument("-n", type=int, default=30)
+    ap.add_argument("-n", type=int, default=30, help="messages per protocol")
     a = ap.parse_args()
 
+    sender_token, receiver_token = login_test_users(a.host)
     for name, fn in (("WebSocket", bench_ws), ("HTTP long-poll", bench_http)):
-        lat, size = await fn(a.host, a.sender_token, a.receiver_token, a.to, a.n)
+        lat, size = await fn(a.host, sender_token, receiver_token, "bench_receiver", a.n)
         print(f"{name:15} avg latency {statistics.mean(lat):7.1f} ms   "
               f"median {statistics.median(lat):7.1f} ms   avg bytes/msg {statistics.mean(size):6.0f}")
 
