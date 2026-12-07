@@ -27,4 +27,9 @@ async def ws_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
-        clients.discard(ws)                  # one client leaving doesn't affect others
+        clients.discard(ws) 
+
+
+# Serve the client files (index.html, login.js, crypto.js, ...). Keep this LAST.
+from fastapi.staticfiles import StaticFiles
+app.mount("/", StaticFiles(directory="client", html=True), name="client")
