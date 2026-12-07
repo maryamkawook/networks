@@ -1,27 +1,36 @@
 // Protocol B transport: HTTP long-polling.
-// Same interface as ws.js: connect(token, lastId), send(env), onMessage(cb)
+// Same interface as ws.js: connect(token, lastId), send(env), onMessage(cb), close()
+//
+// Events passed to the UI (besides server messages msg/ack):
+//   {"type":"connected"}     a poll succeeded (first time, or after being offline)
+//   {"type":"disconnected"}  a poll failed (offline); the loop keeps retrying by itself
 
 const HttpTransport = (() => {
   let token = "";
   let handler = () => {};
   let lastId = 0;
-  let running = false;
+  let generation = 0;   // each connect() starts a new poll loop; older loops see a newer number and stop
+  let state = "unknown";   // "online" / "offline": events are sent only when it changes
 
   const headers = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${token}` });
 
-  async function pollLoop() {
-    while (running) {
+  async function pollLoop(myGen) {
+    while (myGen === generation) {
       try {
         const res = await fetch(`/poll?since=${lastId}`, { headers: headers() });
+        if (res.status === 401) handler({ type: "error", error: "login token rejected" });
         if (!res.ok) throw new Error(res.status);
         const msgs = await res.json();
+        if (myGen !== generation) return;            // replaced while waiting: drop this answer
+        if (state !== "online") { state = "online"; handler({ type: "connected" }); }
         for (const env of msgs) {
           if (env.id > lastId) lastId = env.id;
           handler(env);
         }
         // loop immediately: next poll goes out as soon as this one answers
       } catch (e) {
-        handler({ type: "disconnected" });
+        if (myGen !== generation) return;
+        if (state !== "offline") { state = "offline"; handler({ type: "disconnected" }); }
         await new Promise((r) => setTimeout(r, 2000)); // offline: wait, then retry
       }
     }
@@ -29,9 +38,13 @@ const HttpTransport = (() => {
 
   function connect(tok, startId = 0) {
     token = tok;
-    lastId = startId;
-    if (!running) { running = true; pollLoop(); }
+    lastId = Math.max(lastId, startId);
+    generation++;                       // stops any older loop
+    state = "unknown";
+    pollLoop(generation);
   }
+
+  function close() { generation++; state = "unknown"; }
 
   async function send(env) {
     try {
@@ -46,7 +59,7 @@ const HttpTransport = (() => {
 
   function onMessage(cb) { handler = cb; }
 
-  return { connect, send, onMessage, name: "http" };
+  return { connect, send, onMessage, close, name: "http" };
 })();
 
 // Protocol switch: ?protocol=http in the URL (or a setting on the login screen)
