@@ -3,72 +3,195 @@
 <head>
   <meta charset="utf-8">
   <!-- Phone-friendly: use the device width, no zooming out -->
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
   <title>Chat</title>
+  <!-- Inter for Latin text; Arabic falls back to the phone's own font. No internet = system font. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
+    /* Clean, almost monochrome chat: white surfaces, soft grey bubbles grouped
+       under the sender's name, one blue accent. */
+    :root {
+      --bg: #f4f4f5;  --pane: #ffffff;  --ink: #18181b;  --muted: #71717a;  --faint: #a1a1aa;
+      --line: #e4e4e7;  --bubble: #f1f1f3;  --bubble-hover: #e9e9ec;  --field: #ffffff;
+      --accent: #2f6fed;  --send: #52525b;  --send-ready: #18181b;
+      --online: #16a34a;  --connecting: #ca8a04;  --offline: #dc2626;
+      font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f0f11;  --pane: #18181b;  --ink: #f4f4f5;  --muted: #a1a1aa;  --faint: #71717a;
+        --line: #2c2c31;  --bubble: #26262b;  --bubble-hover: #2f2f35;  --field: #1f1f23;
+        --accent: #6b9bff;  --send: #71717a;  --send-ready: #f4f4f5;
+        --online: #4ade80;  --connecting: #facc15;  --offline: #f87171;
+      }
+    }
     * { box-sizing: border-box; }
-    /* 16px base stops iPhones from zooming in when you tap the text box */
-    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; font-size: 16px;
-                 background: #f4f4f6; color: #111; }
-    #app { display: flex; flex-direction: column; height: 100dvh; max-width: 640px;
-           margin: 0 auto; background: #fff; }
+    html, body { margin: 0; height: 100%; }
+    /* 16px stops iPhones from zooming in when you tap the text box */
+    body { background: var(--bg); color: var(--ink); font-size: 16px; line-height: 1.45;
+           -webkit-font-smoothing: antialiased; }
+    button, input, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    [hidden] { display: none !important; }
 
-    header { display: flex; align-items: center; gap: 8px; padding: 12px;
-             border-bottom: 1px solid #ddd; }
-    header h1 { font-size: 18px; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
-    #status { font-size: 12px; padding: 2px 8px; border-radius: 10px; }
-    #status.online  { background: #d7f5dd; color: #126b2a; }
-    #status.offline { background: #fde2e1; color: #9b1c1c; }
+    /* ---------- layout: phone = one screen at a time, laptop = side by side ---------- */
+    #app { height: 100dvh; display: grid; grid-template-columns: 1fr; max-width: 1100px; margin: 0 auto; }
+    .pane { min-height: 0; display: flex; flex-direction: column; background: var(--pane); }
+    #chat-screen { display: none; }
+    #app.in-chat #contacts-screen { display: none; }
+    #app.in-chat #chat-screen { display: flex; }
+    @media (min-width: 760px) {
+      #app { grid-template-columns: 300px 1fr; height: calc(100dvh - 40px); margin-top: 20px;
+             border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+      /* same strength as the phone rules above, so both panes always show on a wide screen */
+      #app #contacts-screen, #app #chat-screen,
+      #app.in-chat #contacts-screen, #app.in-chat #chat-screen { display: flex; }
+      #contacts-screen { border-right: 1px solid var(--line); background: var(--bg); }
+      #back { display: none !important; }
+    }
 
-    /* Two screens: contacts list and one chat. Only one is visible at a time. */
-    .screen { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-    .hidden { display: none !important; }
+    /* ---------- top bars ---------- */
+    .bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+           padding-top: max(12px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); min-height: 64px; }
+    .who { flex: 1; min-width: 0; }
+    .name { font-weight: 600; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sub { font-size: 13px; color: var(--muted); }
+    #back { border: 0; background: none; padding: 6px; margin-left: -6px; border-radius: 8px; display: grid; color: var(--muted); }
 
-    #contacts { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
-    #contacts li { display: flex; justify-content: space-between; align-items: center;
-                   padding: 16px; border-bottom: 1px solid #eee; cursor: pointer; }
-    #contacts .empty { color: #777; cursor: default; }
-    .badge { background: #2563eb; color: #fff; border-radius: 10px; padding: 0 8px; font-size: 13px; }
-    #add-contact { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #ddd; }
-    #add-contact input { flex: 1; }
+    /* ---------- connection indicator: signal bars + state ---------- */
+    .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500;
+              color: var(--muted); white-space: nowrap; }
+    .status svg rect { fill: currentColor; opacity: 0.25; transition: opacity 0.3s; }
+    .status.online svg     { color: var(--online); }
+    .status.online svg rect { opacity: 1; }
+    .status.connecting svg { color: var(--connecting); }
+    .status.connecting svg rect:first-child { opacity: 1; animation: pulse 1s ease-in-out infinite; }
+    .status.offline svg    { color: var(--offline); }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    #chat-screen .status .label { display: none; }          /* icon only in the chat header */
+    @media (min-width: 760px) { #chat-screen .status { display: none; } }
 
-    #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
-    /* pre-wrap keeps the user's line breaks and spaces exactly as typed;
-       overflow-wrap stops long words/URLs from breaking the layout */
-    .bubble { max-width: 80%; padding: 8px 12px; border-radius: 14px; line-height: 1.4;
-              white-space: pre-wrap; overflow-wrap: anywhere; }
-    .theirs { align-self: flex-start; background: #eceef1; }
-    .mine   { align-self: flex-end; background: #2563eb; color: #fff; }
-    .mine.pending { opacity: 0.6; }   /* sent but not yet acked by the server */
+    /* ---------- avatars ---------- */
+    .avatar { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+              color: #fff; font-weight: 600; font-size: 15px; text-transform: uppercase; }
 
-    #composer { display: flex; gap: 8px; padding: 8px; border-top: 1px solid #ddd; }
-    textarea { flex: 1; resize: none; font: inherit; padding: 8px; min-height: 44px; max-height: 120px; }
-    button, input { font: inherit; min-height: 44px; padding: 0 14px; }   /* 44px = easy to tap */
+    /* ---------- contacts ---------- */
+    #add-contact { display: flex; gap: 8px; padding: 12px 12px 8px; }
+    #add-contact input { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--field);
+                         border-radius: 10px; padding: 9px 12px; }
+    #add-contact input::placeholder { color: var(--faint); }
+    #add-contact button { border: 1px solid var(--line); border-radius: 10px; padding: 0 14px;
+                          background: var(--field); font-weight: 500; }
+    #contacts { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; }
+    #contacts li { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+    #contacts li:hover { background: var(--bubble-hover); }
+    #contacts li.active { background: var(--pane); box-shadow: 0 0 0 1px var(--line); }
+    @media (max-width: 759px) { #contacts li.active { box-shadow: none; } }
+    #contacts .row { flex: 1; min-width: 0; }
+    #contacts .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    #contacts .contact-name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #contacts .when { font-size: 12px; color: var(--faint); flex: none; }
+    #contacts .preview { font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #contacts .badge { flex: none; min-width: 20px; height: 20px; border-radius: 10px; padding: 0 6px;
+                       display: grid; place-items: center; background: var(--accent); color: #fff;
+                       font-size: 12px; font-weight: 600; }
+    #contacts .empty { display: block; cursor: default; color: var(--muted); padding: 24px 12px; text-align: center; font-size: 14px; }
+    #contacts .empty:hover { background: none; }
+
+    /* ---------- chat ---------- */
+    #banner { margin: 10px 16px 0; padding: 9px 12px; border-radius: 10px; font-size: 14px;
+              background: color-mix(in srgb, var(--offline) 10%, transparent); color: var(--offline); }
+    #log { flex: 1; overflow-y: auto; padding: 8px 20px 16px; display: flex; flex-direction: column;
+           align-items: flex-start; gap: 4px; }
+    #empty-chat { margin: auto; align-self: center; color: var(--muted); text-align: center; padding: 24px; font-size: 15px; }
+
+    /* a group = sender name + time, then that sender's messages */
+    .group-head { display: flex; gap: 8px; align-items: baseline; margin: 14px 0 2px 2px; font-size: 14px; }
+    .group-head .who-said { font-weight: 600; color: var(--ink); }
+    .group-head time { color: var(--faint); }
+    .bubble { max-width: min(85%, 560px); padding: 7px 13px; border-radius: 14px; background: var(--bubble);
+              border: 1.5px solid transparent; transition: background 0.15s; }
+    .bubble:hover { background: var(--bubble-hover); }
+    /* pre-wrap keeps line breaks and spaces exactly as typed; overflow-wrap stops long words breaking the layout */
+    .bubble .text { white-space: pre-wrap; overflow-wrap: anywhere; display: block; }
+    .bubble .meta { display: none; }
+    /* a message the server hasn't confirmed yet: outlined, with "Sending…" */
+    .bubble.pending { background: transparent; border: 1.5px dashed var(--faint); color: var(--muted); }
+    .bubble.pending .meta { display: block; font-size: 12px; color: var(--faint); margin-top: 1px; }
+
+    /* message box: a white card with the send button in its corner */
+    #composer { margin: 0 16px; margin-bottom: max(14px, env(safe-area-inset-bottom));
+                border: 1px solid var(--line); border-radius: 14px; background: var(--field);
+                padding: 10px 10px 10px 14px; display: flex; align-items: flex-end; gap: 8px;
+                box-shadow: 0 1px 2px rgb(0 0 0 / 0.04); }
+    #composer:focus-within { border-color: var(--faint); }
+    #msg { flex: 1; resize: none; border: 0; background: none; padding: 6px 0; min-height: 36px; max-height: 140px;
+           line-height: 1.45; outline: none; }
+    #msg::placeholder { color: var(--faint); }
+    #send { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center;
+            background: var(--send); color: var(--pane); transition: background 0.15s; }
+    #send.ready { background: var(--send-ready); }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
   </style>
 </head>
 <body>
   <div id="app">
-    <header>
-      <button id="back" class="hidden" aria-label="Back to contacts">&larr;</button>
-      <h1 id="title">Chats</h1>
-      <span id="status" class="offline">offline</span>
-    </header>
-
-    <section id="contacts-screen" class="screen">
-      <ul id="contacts"></ul>
+    <!-- Contacts screen -->
+    <aside id="contacts-screen" class="pane">
+      <header class="bar">
+        <span class="avatar" id="me-avatar"></span>
+        <div class="who">
+          <div class="name" id="me-name"></div>
+          <div class="sub" id="link"></div>
+        </div>
+        <span class="status connecting" role="status">
+          <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">
+            <rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5.5" y="4.5" width="3" height="7.5" rx="1"/><rect x="11" y="0" width="3" height="12" rx="1"/>
+          </svg>
+          <span class="label">Connecting…</span>
+        </span>
+      </header>
       <form id="add-contact">
-        <input id="new-contact" placeholder="Add contact by username" autocomplete="off" autocapitalize="off">
-        <button type="submit">Add</button>
+        <input id="new-contact" placeholder="Start a chat by username" autocomplete="off" autocapitalize="off" aria-label="Username">
+        <button type="submit">Start</button>
       </form>
-    </section>
+      <ul id="contacts"></ul>
+    </aside>
 
-    <section id="chat-screen" class="screen hidden">
+    <!-- Chat screen -->
+    <main id="chat-screen" class="pane">
+      <header class="bar">
+        <button id="back" aria-label="Back to chats">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <span class="avatar" id="peer-avatar" hidden></span>
+        <div class="who">
+          <div class="name" id="title"></div>
+        </div>
+        <span class="status connecting" aria-hidden="true">
+          <svg width="14" height="12" viewBox="0 0 14 12">
+            <rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5.5" y="4.5" width="3" height="7.5" rx="1"/><rect x="11" y="0" width="3" height="12" rx="1"/>
+          </svg>
+          <span class="label">Connecting…</span>
+        </span>
+      </header>
+      <div id="banner" hidden>You're offline. Messages you send will go out when you reconnect.</div>
       <div id="log"></div>
-      <div id="composer">
-        <textarea id="msg" rows="2" placeholder="Type a message"></textarea>
-        <button id="send">Send</button>
-      </div>
-    </section>
+      <form id="composer" hidden>
+        <textarea id="msg" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button id="send" type="submit" aria-label="Send">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </form>
+    </main>
   </div>
 
   <!-- Protocol A and B transports (same interface), then the UI that uses them -->

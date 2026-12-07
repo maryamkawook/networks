@@ -55,10 +55,13 @@ let current   = null;        // contact whose chat is open (null = contacts list
 let lastHeard = 0;           // time of the last ping/message from the server
 let gotPings  = false;       // only WebSocket sends pings; the dead-link check needs them
 let retryTimer = null;
+let connectTimer = null;     // gives up on a connection attempt that hangs
+let isOnline  = false;
 
 const HEARTBEAT_TIMEOUT = 10000;  // server pings every ~3 s; 10 s of silence = dead link
 const RETRY_DELAY       = 2000;
 const RESEND_AFTER      = 3000;   // resend an unacked message if 3 s passed with no ack
+const CONNECT_TIMEOUT   = 5000;   // a connection attempt that hasn't opened in 5 s is retried
 
 // =====================================================================
 // CONNECTION: connect, notice dead links, reconnect, resend
@@ -68,7 +71,11 @@ function connect() {
   retryTimer = null;
   setStatus(false, "connecting…");
   transport.connect(TOKEN, lastId);   // the transport sends "sync since lastId" for us
-  if (transport.name === "http") setStatus(true);   // HTTP has no handshake; its errors set offline
+  if (transport.name === "http") { setStatus(true); return; }   // HTTP has no handshake; its errors set offline
+  // Right after airplane mode the phone may still be on mobile data, and a WebSocket
+  // attempt can hang for up to a minute before failing. Don't wait: retry after 5 s.
+  clearTimeout(connectTimer);
+  connectTimer = setTimeout(() => { if (!isOnline) reconnectNow(); }, CONNECT_TIMEOUT);
 }
 
 // Throw away the current connection and open a fresh one
@@ -159,7 +166,7 @@ async function handleEvent(env) {
       let text;
       try { text = await decryptFrom(env); }
       catch { text = "[could not decrypt message]"; }
-      addMessage(mine ? env.to : env.from, { text, mine, id: env.id, pending: false });
+      addMessage(mine ? env.to : env.from, { text, mine, id: env.id, pending: false, time: env.server_ts || Date.now() });
       return;
 
     case "error":
@@ -198,6 +205,7 @@ async function sendMessage() {
   const text = box.value;                // sent exactly as typed (no trimming)
   if (!current || text.trim() === "") return;
   box.value = "";
+  autoGrow();
   box.focus();
 
   const frame = {
@@ -208,7 +216,7 @@ async function sendMessage() {
     sent_at: Date.now(),
   };
   outbox.set(frame.client_msg_id, { frame, lastTry: Date.now() });   // kept until acked
-  addMessage(current, { text, mine: true, cmid: frame.client_msg_id, pending: true });
+  addMessage(current, { text, mine: true, cmid: frame.client_msg_id, pending: true, time: Date.now() });
   await transport.send(frame);           // if offline, flushOutbox() resends it later
 }
 
@@ -224,10 +232,33 @@ function newId() {
 // UI: contacts list, chat screens, rendering
 // =====================================================================
 const $ = id => document.getElementById(id);
+const LINK_NAME = transport.name === "http" ? "HTTP long-polling" : "WebSocket";
 
+// Connection state shown with the signal bars: online / connecting / offline
 function setStatus(online, label) {
-  $("status").textContent = label || (online ? "online" : "offline");
-  $("status").className = online ? "online" : "offline";
+  isOnline = online;
+  if (online) clearTimeout(connectTimer);
+  const state = online ? "online" : (label ? "connecting" : "offline");
+  const text = { online: "Online", connecting: "Connecting…", offline: "Offline" }[state];
+  for (const el of document.querySelectorAll(".status")) {
+    el.className = "status " + state;
+    el.querySelector(".label").textContent = text;
+    el.title = `${text} (${LINK_NAME})`;
+  }
+  $("banner").hidden = state !== "offline";
+}
+
+// Same name -> same colour every time
+const AVATAR_COLORS = ["#2f6fed", "#0f8a6c", "#b4527a", "#a86a12", "#6a4ce2", "#1f7fa8"];
+function paintAvatar(el, name) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  el.style.background = AVATAR_COLORS[h % AVATAR_COLORS.length];
+  el.textContent = [...name][0] || "?";
+}
+
+function clock(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function ensureContact(name) {
@@ -239,26 +270,60 @@ function addMessage(contact, msg) {
   ensureContact(contact);
   chats.get(contact).push(msg);
   if (contact === current) {
-    $("log").appendChild(bubble(msg));
+    const list = chats.get(contact);
+    if (list.length === 1) $("log").replaceChildren();   // remove "no messages yet"
+    $("log").append(...withHeader(msg, list[list.length - 2]));
     scrollToBottom();
   } else if (!msg.mine) {
     unread.set(contact, (unread.get(contact) || 0) + 1);
-    renderContacts();
   }
+  renderContacts();                       // update the preview line and order
 }
 
 function markDelivered(contact, cmid, id) {
   const msg = (chats.get(contact) || []).find(x => x.cmid === cmid);
   if (msg) { msg.pending = false; msg.id = id; }
   const el = document.querySelector(`[data-cmid="${cmid}"]`);
-  if (el) el.classList.remove("pending");
+  if (el) {
+    el.classList.remove("pending");
+    el.querySelector(".meta").textContent = "";
+  }
+}
+
+// Messages are grouped: a "name  time" line starts a new group when the sender
+// changes or 5 minutes have passed since the previous message.
+function withHeader(msg, prev) {
+  const startsGroup = !prev || prev.mine !== msg.mine || msg.time - prev.time > 5 * 60 * 1000;
+  if (!startsGroup) return [bubble(msg)];
+  const head = document.createElement("div");
+  head.className = "group-head";
+  const who = document.createElement("span");
+  who.className = "who-said";
+  who.textContent = msg.mine ? "You" : current;
+  const when = document.createElement("time");
+  when.textContent = friendlyTime(msg.time);
+  head.append(who, when);
+  return [head, bubble(msg)];
+}
+
+function friendlyTime(ms) {
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? clock(ms)
+                 : d.toLocaleDateString([], { weekday: "long" }) + " " + clock(ms);
 }
 
 function bubble(msg) {
   const div = document.createElement("div");
   div.className = "bubble " + (msg.mine ? "mine" : "theirs") + (msg.pending ? " pending" : "");
-  div.dir = "auto";                 // Arabic lines go right-to-left automatically
-  div.textContent = msg.text;       // NEVER innerHTML: text is shown, never run as HTML
+  const text = document.createElement("span");
+  text.className = "text";
+  text.dir = "auto";                // Arabic lines go right-to-left automatically
+  text.textContent = msg.text;      // NEVER innerHTML: text is shown, never run as HTML
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = msg.pending ? "Sending…" : "";
+  div.append(text, meta);
   if (msg.cmid) div.dataset.cmid = msg.cmid;
   return div;
 }
@@ -266,19 +331,45 @@ function bubble(msg) {
 function renderContacts() {
   const ul = $("contacts");
   ul.replaceChildren();
-  const names = [...chats.keys()].filter(n => n !== ME).sort();
+  // most recent conversation first
+  const names = [...chats.keys()].filter(n => n !== ME).sort((a, b) => {
+    const la = chats.get(a).at(-1), lb = chats.get(b).at(-1);
+    return (lb ? lb.time : 0) - (la ? la.time : 0) || a.localeCompare(b);
+  });
   if (names.length === 0) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "No chats yet. Add a contact below.";
+    li.textContent = "No chats yet. Type a username above to start one.";
     ul.appendChild(li);
     return;
   }
   for (const name of names) {
+    const last = chats.get(name).at(-1);
     const li = document.createElement("li");
-    const label = document.createElement("span");
-    label.textContent = name;
-    li.appendChild(label);
+    if (name === current) li.className = "active";
+
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    paintAvatar(avatar, name);
+
+    const row = document.createElement("div");
+    row.className = "row";
+    const top = document.createElement("div");
+    top.className = "top";
+    const nm = document.createElement("span");
+    nm.className = "contact-name";
+    nm.textContent = name;
+    const when = document.createElement("span");
+    when.className = "when";
+    when.textContent = last ? clock(last.time) : "";
+    top.append(nm, when);
+    const preview = document.createElement("div");
+    preview.className = "preview";
+    preview.dir = "auto";
+    preview.textContent = last ? (last.mine ? "You: " : "") + last.text.split("\n")[0] : "No messages yet";
+    row.append(top, preview);
+
+    li.append(avatar, row);
     const n = unread.get(name) || 0;
     if (n > 0) {
       const badge = document.createElement("span");
@@ -294,28 +385,54 @@ function renderContacts() {
 function openChat(name) {
   current = name;
   unread.delete(name);
+  $("app").classList.add("in-chat");
   $("title").textContent = name;
-  $("back").classList.remove("hidden");
-  $("contacts-screen").classList.add("hidden");
-  $("chat-screen").classList.remove("hidden");
-  $("log").replaceChildren(...chats.get(name).map(bubble));
+  paintAvatar($("peer-avatar"), name);
+  $("peer-avatar").hidden = false;
+  $("composer").hidden = false;
+  $("msg").placeholder = `Message ${name}`;
+  const msgs = chats.get(name);
+  if (msgs.length) {
+    $("log").replaceChildren(...msgs.flatMap((m, i) => withHeader(m, msgs[i - 1])));
+  } else {
+    $("log").replaceChildren(note(`No messages with ${name} yet. Say hello.`));
+  }
+  renderContacts();
   scrollToBottom();
+  if (window.matchMedia("(min-width: 760px)").matches) $("msg").focus();
 }
 
 function showContacts() {
   current = null;
-  $("title").textContent = `Chats (${ME}, ${transport.name})`;
-  $("back").classList.add("hidden");
-  $("chat-screen").classList.add("hidden");
-  $("contacts-screen").classList.remove("hidden");
+  $("app").classList.remove("in-chat");
+  $("title").textContent = "";
+  $("peer-avatar").hidden = true;
+  $("composer").hidden = true;
+  $("log").replaceChildren(note("Pick a chat, or start a new one by username."));
   renderContacts();
+}
+
+function note(text) {
+  const div = document.createElement("div");
+  div.id = "empty-chat";
+  div.textContent = text;
+  return div;
 }
 
 function scrollToBottom() { $("log").scrollTop = $("log").scrollHeight; }
 
+// The message box grows with the text, up to a limit
+function autoGrow() {
+  const box = $("msg");
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 140) + "px";
+  $("send").classList.toggle("ready", box.value.trim() !== "");   // send button darkens when there's text
+}
+
 // --- wire up buttons ---
-$("send").onclick = sendMessage;
+$("composer").onsubmit = e => { e.preventDefault(); sendMessage(); };
 $("back").onclick = showContacts;
+$("msg").addEventListener("input", autoGrow);
 // Enter = new line (multi-line messages). Ctrl+Enter / Cmd+Enter = send on a laptop.
 $("msg").addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMessage(); }
@@ -327,5 +444,8 @@ $("add-contact").onsubmit = e => {
   if (name && name !== ME) { ensureContact(name); openChat(name); }
 };
 
+$("me-name").textContent = ME;
+paintAvatar($("me-avatar"), ME);
+$("link").textContent = `Connected via ${LINK_NAME}`;
 showContacts();
 connect();
