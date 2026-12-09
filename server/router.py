@@ -69,8 +69,9 @@ def validate_send(env: dict) -> str | None:
 
 async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
     """
-    Save the message FIRST, then build the ack and the msg.
-    Returns (ack, msg).
+    Save the message FIRST (so it is never lost), then build the ack and the msg.
+    Returns (ack, msg). The caller sends the ack to the sender; delivery to the
+    recipient (and the sender's other devices) happens here.
     """
     msg = {
         "client_msg_id": env["client_msg_id"],
@@ -85,18 +86,16 @@ async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
     if "ciphertext" in msg["body"]:
         print("[SERVER MESSAGE]", msg, flush=True)
 
-    # Save message without duplicates
+    # save_message returns the existing id if client_msg_id was already saved -> no duplicates
     msg_id = store.save_message(msg)
-
-    # Build message envelope
+    # Same shape as store.messages_since, so live and synced messages look identical.
+    # client_msg_id lets the sender's phone match its own message coming back.
     out = {"type": "msg", "id": msg_id,
            **{k: msg[k] for k in ("client_msg_id", "from", "to", "body", "sent_at", "server_ts")}}
-
     ack = {"type": "ack", "client_msg_id": env["client_msg_id"], "id": msg_id}
 
-    for user in {env["to"], sender}:
+    for user in {env["to"], sender}:  # recipient + sender's other devices
         await notify(user, out)
-
     return ack, out
 
 
