@@ -1,0 +1,73 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <title>Network Encryption Benchmark</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+            max-width: 700px;
+            margin: auto;
+        }
+
+        input, button, select {
+            padding: 12px;
+            margin: 6px 0;
+            font-size: 16px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        pre {
+            background: #f2f2f2;
+            padding: 15px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>Network Encryption Benchmark</h2>
+
+    <p id="status">Waiting for login...</p>
+
+    <label>Peer username:</label>
+    <input id="peer" placeholder="Enter peer username">
+
+    <label>Benchmark mode:</label>
+    <select id="mode">
+        <option value="encrypted">Encrypted</option>
+        <option value="unencrypted">Unencrypted</option>
+    </select>
+
+    <label>Number of messages:</label>
+    <input id="count" type="number" value="20" min="20">
+
+    <button id="run" disabled>Run Benchmark</button>
+
+    <button id="clear">Clear Results</button>
+
+    <pre id="results"></pre>
+
+    <script src="/sodium.js"></script>
+    <script src="/crypto.js"></script>
+    <script src="/crypto-benchmark.js"></script>
+    <script src="/transports/ws.js"></script>
+    <script src="/transports/http.js"></script>
+    <script src="/network-benchmark.js"></script>
+    <script src="/login.js"></script>
+
+</body>
+</html>
