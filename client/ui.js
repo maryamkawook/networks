@@ -3,6 +3,7 @@
 // Talks to the server ONLY through the team's transports (transports/ws.js and
 // transports/http.js), so the same UI works on Protocol A and Protocol B.
 // Pick the protocol with ?protocol=http in the URL (default: WebSocket).
+// Load order in index.html: sodium.js + crypto.js (needed by login.js), transports, login.js, ui.js.
 //
 // Events the transport hands us:
 //   {"type":"msg", "id", "from", "to", "body", "sent_at", "server_ts"}
@@ -12,19 +13,16 @@
 //   {"type":"error", "error"}
 
 // =====================================================================
-// HOOKS — parts other teammates own. Replace these when theirs are ready.
+// HOOKS — how the UI uses the other team members' parts
 // =====================================================================
-const params = new URLSearchParams(location.search);
+// Login (Person 1, client/login.js): shows the login screen, then fires "logged-in"
+//   with window.session = {username, token, publicKey, privateKey}. The UI starts then.
+//   Contacts come from Person 1's GET /users.
+let ME = null;      // my username, from the login
+let TOKEN = null;   // session token from POST /login, sent when connecting
 
-// TODO(login teammate): take both from the real login screen.
-// For testing: http://<laptop-IP>:8000/?user=alice   (test server: token = username)
-const ME    = params.get("user") || prompt("Your username") || "guest";
-const TOKEN = params.get("token") || ME;
-
-// TODO(encryption teammate): replace these two with the real E2E functions.
-// Placeholder = base64 only (NOT encryption), so the UI can be tested now.
-// Note: on phones over plain http, crypto.subtle does not exist (needs https),
-// so the real encryption must use a JS library such as tweetnacl.
+// TODO(Person 2): swap these two for encryptForUser(to, text) and decryptMessage(msg)
+// from crypto.js. Until then this is base64 only, which is NOT encryption.
 async function encryptFor(to, text) {
   return { nonce: "", ciphertext: b64encode(text) };
 }
@@ -67,6 +65,7 @@ const CONNECT_TIMEOUT   = 5000;   // a connection attempt that hasn't opened in 
 // CONNECTION: connect, notice dead links, reconnect, resend
 // =====================================================================
 function connect() {
+  if (!TOKEN) return;                 // not logged in yet
   clearTimeout(retryTimer);
   retryTimer = null;
   setStatus(false, "connecting…");
@@ -208,11 +207,22 @@ async function sendMessage() {
   autoGrow();
   box.focus();
 
+  let body;
+  try {
+    body = await encryptFor(current, text);
+  } catch (err) {
+    // e.g. no such user, so there's no public key to encrypt for
+    box.value = text;
+    autoGrow();
+    $("log").appendChild(note(`Couldn't send: ${err.message}. Check the username.`, "error"));
+    scrollToBottom();
+    return;
+  }
   const frame = {
     type: "send",
     client_msg_id: newId(),
     to: current,
-    body: await encryptFor(current, text),
+    body,
     sent_at: Date.now(),
   };
   outbox.set(frame.client_msg_id, { frame, lastTry: Date.now() });   // kept until acked
@@ -412,9 +422,10 @@ function showContacts() {
   renderContacts();
 }
 
-function note(text) {
+function note(text, kind) {
   const div = document.createElement("div");
-  div.id = "empty-chat";
+  if (kind === "error") div.className = "error-note";
+  else div.id = "empty-chat";
   div.textContent = text;
   return div;
 }
@@ -442,10 +453,27 @@ $("add-contact").onsubmit = e => {
   const name = $("new-contact").value.trim();
   $("new-contact").value = "";
   if (name && name !== ME) { ensureContact(name); openChat(name); }
+  loadUsers();
 };
 
-$("me-name").textContent = ME;
-paintAvatar($("me-avatar"), ME);
-$("link").textContent = `Connected via ${LINK_NAME}`;
-showContacts();
-connect();
+// Everyone registered on the server shows up as a contact, so you can tap and chat.
+// Accounts made by the test scripts (tests/scalability.py, bench/protocol_bench.py) are hidden.
+const isTestAccount = name => name.startsWith("test_") || name.startsWith("bench_");
+async function loadUsers() {
+  try {
+    const res = await fetch("/users");
+    if (res.ok) for (const name of await res.json()) if (name !== ME && !isTestAccount(name)) ensureContact(name);
+  } catch { /* offline: contacts still come from messages and "Start" */ }
+}
+
+// Start only after Person 1's login screen has logged us in
+window.addEventListener("logged-in", e => {
+  ME = e.detail.username;
+  TOKEN = e.detail.token;
+  $("me-name").textContent = ME;
+  paintAvatar($("me-avatar"), ME);
+  $("link").textContent = `Connected via ${LINK_NAME}`;
+  showContacts();
+  loadUsers();
+  connect();
+});

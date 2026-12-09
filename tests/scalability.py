@@ -13,7 +13,11 @@ How it works, per level N:
     clock (no phone-clock differences).
   * Results: average, median, 95th percentile, worst, and lost messages.
 
-Run it against the test server (token = username), from the repo root:
+Each simulated user registers and logs in like a phone would (throwaway "test_load..."
+test accounts). Messages carry a dummy body, so encryption cost is not included here
+(Person 2 measures that separately).
+
+Run it with the server running (uvicorn server.server:app ...), from the repo root:
     python tests/scalability.py                              # server on this laptop
     python tests/scalability.py --host 172.20.10.8:8000      # from another laptop on the hotspot
 Outputs: results/scalability.csv and results/scalability.png (chart for the report).
@@ -26,19 +30,33 @@ import os
 import random
 import statistics
 import time
+import urllib.request
 import uuid
 
 import websockets
 
 
+def login_test_user(host, username):
+    """Register + log in a throwaway test user (Person 1's /register and /login). Returns its token."""
+    secret = uuid.uuid4().hex          # stands in for the auth_hash a phone would derive
+    def post(path, data):
+        req = urllib.request.Request(f"http://{host}{path}", data=json.dumps(data).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+    post("/register", {"username": username, "auth_hash": secret, "public_key": "test"})
+    return post("/login", {"username": username, "auth_hash": secret})["token"]
+
+
 async def run_level(host, n, messages, interval, timeout):
-    users = [f"load{n}_{i}_{uuid.uuid4().hex[:4]}" for i in range(n)]  # fresh names each run
+    users = [f"test_load{n}_{i}_{uuid.uuid4().hex[:4]}" for i in range(n)]  # fresh names each run
     sent = {}          # message tag -> time it was sent
     latencies = []     # ms, one per delivered message
     expected = n * messages
     all_in = asyncio.Event()
 
-    socks = [await websockets.connect(f"ws://{host}/ws?token={u}") for u in users]
+    tokens = [await asyncio.to_thread(login_test_user, host, u) for u in users]
+    socks = [await websockets.connect(f"ws://{host}/ws?token={t}") for t in tokens]
 
     async def reader(me, ws):
         """Receive frames: answer heartbeats, time messages addressed to this user."""

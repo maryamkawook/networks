@@ -108,6 +108,8 @@
               background: color-mix(in srgb, var(--offline) 10%, transparent); color: var(--offline); }
     #log { flex: 1; overflow-y: auto; padding: 8px 20px 16px; display: flex; flex-direction: column;
            align-items: flex-start; gap: 4px; }
+    .error-note { align-self: center; margin: 10px 0; padding: 8px 12px; border-radius: 10px; font-size: 14px;
+                  color: var(--offline); background: color-mix(in srgb, var(--offline) 10%, transparent); }
     #empty-chat { margin: auto; align-self: center; color: var(--muted); text-align: center; padding: 24px; font-size: 15px; }
 
     /* a group = sender name + time, then that sender's messages */
@@ -194,9 +196,12 @@
     </main>
   </div>
 
-  <!-- Protocol A and B transports (same interface), then the UI that uses them -->
+  <!-- sodium.js + crypto.js turn the password into a hash for Person 1's login, then the protocols, login screen, and UI -->
+  <script src="sodium.js"></script>
+  <script src="crypto.js"></script>
   <script src="transports/ws.js"></script>
   <script src="transports/http.js"></script>
+  <script src="login.js"></script>
   <script src="ui.js"></script>
 </body>
 </html>
