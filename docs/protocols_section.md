@@ -26,6 +26,8 @@ Both protocols carry the **same JSON messages** (see README: `send`, `msg`, `ack
 | Overhead per message | 2–14 B frame header | Full HTTP request line + headers |
 | Latency | Lowest: no new request | Higher: request/response each time |
 
+- **Errors (both protocols):** a malformed message is rejected (HTTP 400 / `{"type":"error"}` on WebSocket); a missing or wrong token is rejected (HTTP 401 / close code 4401); a resent message with the same `client_msg_id` is saved only once
+
 ### Metric 2 — WebSocket vs HTTP
 Method: two test users, 30 messages per protocol, same message size, same server (`bench/protocol_bench.py`). Bytes = one sent message including its headers.
 
@@ -34,6 +36,5 @@ Method: two test users, 30 messages per protocol, same message size, same server
 | WebSocket | 0.9 | 324 |
 | HTTP long-polling | 7.3 | 571 |
 
-- HTTP is **~8× slower**: each message needs a new HTTP request, and the receiver must answer the poll and then start a new one
-- HTTP uses **~76% more bytes**: every request repeats the request line and headers (host, content type, token…), while a WebSocket frame adds only a few bytes to the JSON
-- Conclusion: WebSocket is the better choice for real-time chat; HTTP long-polling is a fallback that works through networks that block WebSockets
+- Measured on the server laptop (localhost), 30 messages per protocol
+- HTTP is **~8× slower**: each message needs a new HTTP request, and the receiver
