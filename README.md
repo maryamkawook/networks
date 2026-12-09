@@ -1,108 +1,183 @@
 # networks
-A real-time messaging web app for CSEN 503. One laptop runs the server (FastAPI); team members' phones join as browser clients over the same Wi-Fi.
+# Real-Time Messaging System — CSEN 503
 
-## Run it
+A real-time chat web app. One laptop runs the server (FastAPI + SQLite); each team member's phone opens a web page over the same Wi-Fi/hotspot and chats with the others.
 
-From the repo folder (`networks`), on the server laptop:
+**What it does**
+- One-to-one chat between registered users, delivered in real time
+- Two application-layer protocols carrying the same JSON messages: **WebSocket** (Protocol A) and **HTTP long-polling** (Protocol B)
+- **Message history:** every message is saved in SQLite, so it survives a server restart and appears on any device the user logs into
+- **Offline sync:** a phone that was offline gets the messages it missed as soon as it reconnects — no loss, no duplicates, no manual refresh
+- **End-to-end encryption:** messages are encrypted on the phone; the server only stores and forwards ciphertext
+- **Live server metrics:** active connections, messages/s, bytes/s and latency at `/metrics`
 
-**First time only**
+---
+
+## How to run
+
+**Requirements:** Python 3.15, Git, and a laptop + phones on the same Wi-Fi or hotspot.
+
+**First time only** (from the `networks` folder on the server laptop):
 ```
 python -m venv .venv
-.venv\Scripts\Activate.ps1          (Mac/Linux: source .venv/bin/activate)
+.venv\Scripts\activate              (Command Prompt)
+source .venv/Scripts/activate       (Git Bash)
+.venv\Scripts\Activate.ps1          (PowerShell)
 python -m pip install -r requirements.txt
 ```
-If Windows says "running scripts is disabled": `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+If PowerShell says "running scripts is disabled": run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
-**Network:** connect the laptop and all phones to the same hotspot. Find the laptop's address with
-`ipconfig` (IPv4 Address under "Wireless LAN adapter Wi-Fi"). On Windows, allow port 8000 once
-(PowerShell as administrator):
-```
-New-NetFirewallRule -DisplayName "Chat app port 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private,Public
-```
+**Network setup**
+1. Connect the laptop and all phones to the same hotspot.
+2. Find the laptop's address with `ipconfig` (IPv4 Address under "Wireless LAN adapter Wi-Fi").
+3. Allow port 8000 through Windows Firewall once (PowerShell as administrator):
+   ```
+   New-NetFirewallRule -DisplayName "Chat app port 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private,Public
+   ```
 
 **Start the server**
 ```
 uvicorn server.app:app --host 0.0.0.0 --port 8000
 ```
 
-**Open it:** `http://<laptop-IP>:8000` (WebSocket), `http://<laptop-IP>:8000/?protocol=http` (HTTP long-polling),
-`http://<laptop-IP>:8000/metrics` (live metrics). Register on each phone, then tap a contact.
-Accounts and messages are kept in `chat.db`.
+**Open it on each phone**
 
-**Scalability test** (server running): `python tests/scalability.py --host <laptop-IP>:8000`
-→ `results/scalability.csv` and `results/scalability.png`
+| Address | What it opens |
+|---|---|
+| `http://<laptop-IP>:8000` | Chat over Protocol A (WebSocket) |
+| `http://<laptop-IP>:8000/?protocol=http` | Chat over Protocol B (HTTP long-polling) |
+| `http://<laptop-IP>:8000/metrics` | Live server metrics |
 
-## Who did what
+Register a username and password on each phone, then start a chat by typing a contact's username. Accounts and messages are kept in `chat.db`, created automatically on first run (not stored in Git).
 
-| Person | Part | Main files |
-|---|---|---|
-| 1 | Database, register/login | `server/store.py`, `server/auth.py`, `client/login.js` |
-| 2 | End-to-end encryption | `client/crypto.js`, `client/sodium.js`, `docs/encryption.md` |
-| 3 | Protocols A and B, message format | `server/protocols/`, `server/router.py`, `client/transports/`, `server/app.py` |
-| 4 | Metrics, stability, UI, scalability | `server/metrics.py`, `server/stability.py`, `client/ui.js`, `client/index.html`, `tests/scalability.py` |
+**Troubleshooting**
+- Phones can't load the page: check the firewall rule above and that the hotspot connection is set to *Private*.
+- Some hotspots block devices from reaching each other (client isolation): try a different phone as the hotspot.
+- Set each phone's auto-lock to 10 minutes during the demo, so the screen locking doesn't drop the connection.
 
+---
+
+## Folder structure
+
+```
+networks/
+├── server/
+│   ├── app.py              entry point: creates the app and connects every part
+│   ├── server.py           re-exports app.py (so "server.server:app" also works)
+│   ├── store.py            SQLite database: users, sessions, messages           (Person 1)
+│   ├── auth.py             /register, /login, /users, /pubkey                    (Person 1)
+│   ├── router.py           shared message logic used by both protocols           (Person 3)
+│   ├── protocols/
+│   │   ├── ws.py           Protocol A: WebSocket at /ws                          (Person 3)
+│   │   └── http.py         Protocol B: HTTP long-polling at /send and /poll      (Person 3)
+│   ├── metrics.py          live statistics + /metrics page data                  (Person 4)
+│   ├── metrics.html        the /metrics page                                     (Person 4)
+│   └── stability.py        heartbeat: drops dead connections within ~10 s        (Person 4)
+├── client/
+│   ├── index.html          the page the phones open                              (Person 4)
+│   ├── ui.js               chat screens, reconnect, resend, no duplicates        (Person 4)
+│   ├── login.js            login / register screen                               (Person 1)
+│   ├── crypto.js           key derivation, encrypt, decrypt                      (Person 2)
+│   ├── sodium.js           libsodium library (sumo build), stored locally        (Person 2)
+│   └── transports/
+│       ├── ws.js           Protocol A client                                     (Person 3)
+│       └── http.js         Protocol B client                                     (Person 3)
+├── bench/                  protocol benchmark + test-link helper                 (Person 3)
+├── tests/scalability.py    latency vs number of clients                          (Person 4)
+├── docs/                   design notes, report sections, charts
+└── requirements.txt        Python dependencies
+```
+
+---
 
 ## Message format
 
-All messages are JSON. The same format is used on both protocols (WebSocket and HTTP long-polling). Only `body` is encrypted; the server never sees plaintext.
+All messages are JSON. Both protocols use exactly the same format; only `body` is encrypted.
 
-### Phone → server
-
+**Phone → server**
 ```json
 {"type": "send", "client_msg_id": "uuid", "to": "bob",
  "body": {"nonce": "b64", "ciphertext": "b64"}, "sent_at": 1733570000000}
-```
-
-```json
 {"type": "sync", "since": 41}
-```
-
-```json
 {"type": "ping"}
 ```
 
-### Server → phone
-
+**Server → phone**
 ```json
 {"type": "msg", "id": 42, "from": "alice", "to": "bob",
  "body": {"nonce": "b64", "ciphertext": "b64"},
  "sent_at": 1733570000000, "server_ts": 1733570000050}
-```
-
-```json
 {"type": "ack", "client_msg_id": "uuid", "id": 42}
-```
-
-```json
 {"type": "pong"}
 ```
-
-### Message types
 
 | Type | Direction | When it is sent |
 |---|---|---|
 | `send` | phone → server | User presses Send |
-| `ack` | server → sender | Message was saved; sender can mark it as delivered |
+| `ack` | server → sender | Message was saved; the sender marks it delivered |
 | `msg` | server → recipient (and sender's other devices) | A saved message is delivered |
 | `sync` | phone → server | Phone (re)connects; asks for every message after the last id it has |
 | `ping` / `pong` | both ways | Heartbeat to detect dead connections |
 
-### Fields
-
 | Field | Meaning |
 |---|---|
-| `type` | Which kind of message this is (see table above) |
-| `client_msg_id` | Unique ID (UUID) made by the phone. If the phone resends after a drop, the server sees the same ID and does not save it twice (no duplicates) |
-| `to` / `from` | Usernames of recipient and sender (`from` is set by the server from the login token, never trusted from the phone) |
-| `body` | Encrypted message: `nonce` (random, base64) and `ciphertext` (base64) |
-| `sent_at` | Time the phone sent it, in milliseconds (used for latency) |
-| `id` | Number the server gives each saved message, increasing in order. Used for ordering, duplicate checks on screen, and `sync` |
-| `server_ts` | Time the server saved it, in milliseconds |
+| `client_msg_id` | Unique ID made by the phone. A resent message has the same ID, so the server never saves it twice |
+| `to` / `from` | Usernames. `from` is set by the server from the login token, never trusted from the phone |
+| `body` | Encrypted message: random `nonce` and `ciphertext`, both Base64 |
+| `sent_at` / `server_ts` | Milliseconds since 1970, from the phone and from the server |
+| `id` | Increasing number the server gives each saved message; used for ordering, duplicate checks and `sync` |
 | `since` | In `sync`: "send me every message with id greater than this" |
 
-### Rules
-
+**Rules**
 - The server saves a message **before** sending the `ack`, so an acked message is never lost.
-- The phone keeps a message as "unsent" until it receives the `ack`, and resends it after reconnecting.
-- The phone ignores any `msg` whose `id` it already shows (no duplicates on screen).
+- The phone keeps a message as unsent until its `ack` arrives, and resends it after reconnecting.
+- The phone ignores any `msg` whose `id` it already shows.
 - After every (re)connect, the phone sends `sync` with the last `id` it has.
+
+---
+
+## HTTP endpoints
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/register` | `{username, auth_hash, public_key}` | `{ok: true}` |
+| POST | `/login` | `{username, auth_hash}` | `{token, username}` |
+| GET | `/users` | — | list of usernames |
+| GET | `/pubkey/{username}` | — | `{username, public_key}` |
+| WS | `/ws?token=...` | `send` / `sync` / `ping` frames | `msg` / `ack` / `pong` frames (Protocol A) |
+| POST | `/send` | a `send` message, header `Authorization: Bearer <token>` | `ack` (Protocol B) |
+| GET | `/poll?since=ID` | header `Authorization: Bearer <token>` | list of `msg`, waits up to 25 s (Protocol B) |
+| GET | `/metrics` | — | live metrics page |
+
+---
+
+## Login and passwords
+
+- The raw password **never leaves the phone.** `crypto.js` derives two values from it with **Argon2id**: an `auth_hash` for login and a seed for the user's X25519 key pair.
+- Registration sends only the `auth_hash` and the **public** key. The private key stays in the page's memory and is never sent or saved.
+- The server hashes the `auth_hash` again with **scrypt** and a random per-user salt before storing it, so `chat.db` never holds anything that can be used to log in.
+- A wrong username and a wrong password give the same error, so usernames can't be probed.
+- Usernames are trimmed of spaces and case-sensitive.
+- Because the keys come from the password, logging in on a second device recreates the same keys and decrypts the full history.
+
+---
+
+## Performance scripts
+
+Run from the repo root while the server is running:
+```
+python tests/scalability.py --host <laptop-IP>:8000        # latency vs 1, 5, 10, 20 clients
+python bench/protocol_bench.py --host <laptop-IP>:8000 ... # WebSocket vs HTTP
+```
+Results and charts for the report are in `results/` and `docs/`.
+
+---
+
+## Team
+
+| Person | Part |
+|---|---|
+| Haya ElHayssam | Database, register/login, offline sync, message history |
+| Maryam Kawook | End-to-end encryption |
+| Jannah Mohamed | WebSocket and HTTP protocols, message format |
+| Malak Hatem | Metrics, connection stability, user interface, scalability |
