@@ -73,7 +73,7 @@ async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
     Returns (ack, msg). The caller sends the ack to the sender; delivery to the
     recipient (and the sender's other devices) happens here.
     """
-    msg = {
+        msg = {
         "client_msg_id": env["client_msg_id"],
         "from": sender,
         "to": env["to"],
@@ -81,6 +81,11 @@ async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
         "sent_at": env["sent_at"],
         "server_ts": int(time.time() * 1000),
     }
+
+    # Log encrypted message envelopes
+    if "ciphertext" in msg["body"]:
+        print("[SERVER MESSAGE]", msg, flush=True)
+
     # save_message returns the existing id if client_msg_id was already saved -> no duplicates
     msg_id = store.save_message(msg)
     # Same shape as store.messages_since, so live and synced messages look identical.
