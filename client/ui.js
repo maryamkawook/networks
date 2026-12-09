@@ -456,6 +456,22 @@ $("add-contact").onsubmit = e => {
   loadUsers();
 };
 
+// Login screen touches (Person 1's login.js builds the form; we only add a logo and a hint line)
+(function decorateLogin() {
+  const form = document.getElementById("login-form");
+  if (!form) return;
+  const logo = document.createElement("div");
+  logo.className = "login-logo";
+  logo.innerHTML = '<svg width="22" height="18" viewBox="0 0 14 12" aria-hidden="true" fill="currentColor">' +
+    '<rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5.5" y="4.5" width="3" height="7.5" rx="1"/>' +
+    '<rect x="11" y="0" width="3" height="12" rx="1"/></svg>';   // fixed icon, no user text
+  const sub = document.createElement("p");
+  sub.className = "login-sub";
+  sub.textContent = "Log in or create an account.";
+  form.prepend(logo);
+  form.querySelector("h2").after(sub);
+})();
+
 // Everyone registered on the server shows up as a contact, so you can tap and chat.
 // Accounts made by the test scripts (tests/scalability.py, bench/protocol_bench.py) are hidden.
 const isTestAccount = name => name.startsWith("test_") || name.startsWith("bench_");

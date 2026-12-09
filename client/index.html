@@ -139,6 +139,29 @@
             background: var(--send); color: var(--pane); transition: background 0.15s; }
     #send.ready { background: var(--send-ready); }
 
+
+    /* ---------- login screen (Person 1's login.js builds it; restyled here to match the chat) ----------
+       "html body #..." is stronger than login.js's own rules, so these win without editing their file. */
+    html body #login-screen { background: var(--bg); font-family: inherit; padding: 24px; }
+    html body #login-form { width: min(100%, 360px); padding: 32px 28px 24px; gap: 12px; background: var(--pane);
+                            border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 8px 30px rgb(0 0 0 / 0.06); }
+    html body #login-form .login-logo { width: 48px; height: 48px; border-radius: 14px; margin: 0 auto 4px;
+                                        display: grid; place-items: center; background: var(--send-ready); color: var(--pane); }
+    html body #login-form h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+    html body #login-form .login-sub { margin: -6px 0 10px; text-align: center; font-size: 14px; color: var(--muted); }
+    html body #login-form input { min-height: 46px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
+                                  background: var(--field); color: var(--ink); }
+    html body #login-form input::placeholder { color: var(--faint); }
+    html body #login-form input:focus { outline: none; border-color: var(--accent);
+                                        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+    html body .login-buttons { flex-direction: column; gap: 8px; margin-top: 6px; }
+    html body .login-buttons button { min-height: 46px; border-radius: 12px; font-weight: 500; cursor: pointer; }
+    html body #login-btn { border: 0; background: var(--send-ready); color: var(--pane); }
+    html body #register-btn { border: 1px solid var(--line); background: var(--field); color: var(--ink); }
+    html body .login-buttons button:disabled { opacity: 0.5; cursor: default; }
+    html body #login-msg { font-size: 14px; color: var(--offline); }
+    html body #login-msg.info { color: var(--muted); }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; }
     }
