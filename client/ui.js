@@ -466,6 +466,7 @@ $("add-contact").onsubmit = e => {
 
 // Everyone registered on the server shows up as a contact, so you can tap and chat.
 // Accounts made by the test scripts (tests/scalability.py, bench/protocol_bench.py) are hidden.
+const USERS_REFRESH = 5000;   // check for newly registered people every 5 s
 const isTestAccount = name => name.startsWith("test_") || name.startsWith("bench_");
 async function loadUsers() {
   try {
@@ -484,4 +485,6 @@ window.addEventListener("logged-in", e => {
   showContacts();
   loadUsers();
   connect();
+  // People who register after we logged in show up by themselves
+  setInterval(loadUsers, USERS_REFRESH);
 });
