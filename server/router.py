@@ -12,6 +12,7 @@ Message format (see README):
 """
 import asyncio
 import time
+import os
 
 from server import store  # Person 1: save_message(msg) -> id, messages_since(user, last_id) -> list
 
@@ -30,17 +31,40 @@ def register_push_listener(cb):
     _push_listeners.append(cb)
 
 
+
 def validate_send(env: dict) -> str | None:
-    """Return an error string if the envelope is malformed, else None."""
+    """Validate encrypted and controlled benchmark messages."""
+
     if env.get("type") != "send":
         return "type must be 'send'"
+
     for field in REQUIRED_SEND_FIELDS:
         if field not in env:
             return f"missing field: {field}"
+
     body = env["body"]
-    if not isinstance(body, dict) or "ciphertext" not in body:
-        return "body must be {nonce, ciphertext}"
-    return None
+
+    if not isinstance(body, dict):
+        return "body must be an object"
+
+    # Normal encrypted messages.
+    if (
+        set(body.keys()) == {"nonce", "ciphertext"}
+        and isinstance(body["nonce"], str)
+        and isinstance(body["ciphertext"], str)
+    ):
+        return None
+
+    # Unencrypted messages are allowed only during benchmarks.
+    if (
+        os.getenv("ALLOW_PLAINTEXT_BENCHMARK") == "1"
+        and set(body.keys()) == {"plaintext"}
+        and isinstance(body["plaintext"], str)
+    ):
+        return None
+
+    return "Invalid message body"
+
 
 
 async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
@@ -59,7 +83,10 @@ async def handle_send(sender: str, env: dict) -> tuple[dict, dict]:
     }
     # save_message returns the existing id if client_msg_id was already saved -> no duplicates
     msg_id = store.save_message(msg)
-    out = {"type": "msg", "id": msg_id, **{k: msg[k] for k in ("from", "to", "body", "sent_at", "server_ts")}}
+    # Same shape as store.messages_since, so live and synced messages look identical.
+    # client_msg_id lets the sender's phone match its own message coming back.
+    out = {"type": "msg", "id": msg_id,
+           **{k: msg[k] for k in ("client_msg_id", "from", "to", "body", "sent_at", "server_ts")}}
     ack = {"type": "ack", "client_msg_id": env["client_msg_id"], "id": msg_id}
 
     for user in {env["to"], sender}:  # recipient + sender's other devices
@@ -91,4 +118,3 @@ async def wait_for_message(username: str, timeout: float) -> bool:
 def history(username: str, since: int) -> list[dict]:
     """Messages to/from username with id > since, formatted as 'msg' envelopes."""
     return [{"type": "msg", **m} for m in store.messages_since(username, since)]
-
