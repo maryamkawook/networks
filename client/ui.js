@@ -21,23 +21,15 @@
 let ME = null;      // my username, from the login
 let TOKEN = null;   // session token from POST /login, sent when connecting
 
-// TODO(Person 2): swap these two for encryptForUser(to, text) and decryptMessage(msg)
-// from crypto.js. Until then this is base64 only, which is NOT encryption.
+// Encryption (Person 2, client/crypto.js): every message is encrypted on the phone before
+// it is sent, and decrypted on the phone before it is shown. The server only sees ciphertext.
+//   encryptForUser(to, text) -> {nonce, ciphertext}   (uses to's public key + my private key)
+//   decryptMessage(msg)      -> text                  (works for received, sent and history)
 async function encryptFor(to, text) {
-  return { nonce: "", ciphertext: b64encode(text) };
+  return encryptForUser(to, text);
 }
 async function decryptFrom(msg) {
-  return b64decode(msg.body.ciphertext);
-}
-
-// UTF-8 safe base64 (plain btoa() breaks on Arabic)
-function b64encode(str) {
-  let bin = "";
-  for (const byte of new TextEncoder().encode(str)) bin += String.fromCharCode(byte);
-  return btoa(bin);
-}
-function b64decode(b64) {
-  return new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+  return decryptMessage(msg);
 }
 
 // =====================================================================
