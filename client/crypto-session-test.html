@@ -1,0 +1,219 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Session Encryption Tests</title>
+    <script src="sodium.js"></script>
+    <script src="crypto.js"></script>
+</head>
+<body>
+
+<h1>Person 2 - Session Encryption Tests</h1>
+
+<button onclick="runTests()">Run Tests</button>
+
+<pre id="results"></pre>
+
+<script>
+async function runTests() {
+    const output = document.getElementById("results");
+    output.textContent = "Running tests...\n\n";
+
+    function log(message) {
+        output.textContent += message + "\n";
+    }
+
+    function check(name, condition) {
+        log((condition ? "PASS: " : "FAIL: ") + name);
+    }
+
+    const originalFetch = window.fetch;
+    let requestCount = 0;
+
+    try {
+        await initCrypto();
+
+        const alice = await deriveKeys(
+            "alice", "AlicePassword123"
+        );
+
+        const bob = await deriveKeys(
+            "bob", "BobPassword123"
+        );
+
+        const users = {
+            alice: alice.public_key,
+            bob: bob.public_key
+        };
+
+        // Simulate Person 1's public-key endpoint.
+        window.fetch = async function(url) {
+            requestCount++;
+
+            const username = decodeURIComponent(
+                url.split("/").pop()
+            );
+
+            if (!Object.hasOwn(users, username)) {
+                return { ok: false };
+            }
+
+            return {
+                ok: true,
+                json: async () => ({
+                    username: username,
+                    public_key: users[username]
+                })
+            };
+        };
+
+        // Simulate Alice logging in.
+        window.session = {
+            username: "alice",
+            token: "test-token-alice",
+            publicKey: alice.public_key,
+            privateKey: alice.private_key
+        };
+
+        window.dispatchEvent(new Event("logged-in"));
+
+        const key1 = await getPublicKey("bob");
+
+        check(
+            "Public key retrieved",
+            key1 === bob.public_key
+        );
+
+        const key2 = await getPublicKey("bob");
+
+        check(
+            "Public key retrieved from cache",
+            key1 === key2 && requestCount === 1
+        );
+
+        const ownKey = await getPublicKey("alice");
+
+        check(
+            "Own public key requires no request",
+            ownKey === alice.public_key &&
+            requestCount === 1
+        );
+
+        const text = "Hello Bob! مرحبا";
+
+        const body = await encryptForUser("bob", text);
+
+        check(
+            "Encrypted body has nonce and ciphertext",
+            typeof body.nonce === "string" &&
+            typeof body.ciphertext === "string"
+        );
+
+        const msg = {
+            type: "msg",
+            id: 1,
+            from: "alice",
+            to: "bob",
+            body: body,
+            sent_at: Date.now(),
+            server_ts: Date.now()
+        };
+
+        const sentText = await decryptMessage(msg);
+
+        check(
+            "Sender can decrypt sent message",
+            sentText === text
+        );
+
+        // Simulate Bob logging in.
+        window.session = {
+            username: "bob",
+            token: "test-token-bob",
+            publicKey: bob.public_key,
+            privateKey: bob.private_key
+        };
+
+        window.dispatchEvent(new Event("logged-in"));
+
+        check(
+            "Cache cleared after new login",
+            publicKeyCache.size === 0
+        );
+
+        const receivedText = await decryptMessage(msg);
+
+        check(
+            "Recipient can decrypt received message",
+            receivedText === text
+        );
+
+        const reply = await encryptForUser(
+            "alice", "Hello Alice!"
+        );
+
+        const replyMsg = {
+            type: "msg",
+            id: 2,
+            from: "bob",
+            to: "alice",
+            body: reply
+        };
+
+        window.session = {
+            username: "alice",
+            token: "test-token-alice",
+            publicKey: alice.public_key,
+            privateKey: alice.private_key
+        };
+
+        window.dispatchEvent(new Event("logged-in"));
+
+        check(
+            "Two-way messaging works",
+            await decryptMessage(replyMsg) === "Hello Alice!"
+        );
+
+        try {
+            await getPublicKey("unknown-user");
+            log("FAIL: Unknown user accepted");
+        } catch (error) {
+            log("PASS: Unknown user rejected");
+        }
+
+        try {
+            await decryptMessage({
+                from: "bob",
+                to: "charlie",
+                body: body
+            });
+
+            log("FAIL: Unrelated message accepted");
+        } catch (error) {
+            log("PASS: Unrelated message rejected");
+        }
+
+        window.session = null;
+
+        try {
+            await encryptForUser("bob", "Test");
+            log("FAIL: Encryption allowed without login");
+        } catch (error) {
+            log("PASS: Encryption blocked without login");
+        }
+
+        log("\nTesting completed.");
+
+    } catch (error) {
+        log("ERROR: " + error.message);
+    } finally {
+        window.fetch = originalFetch;
+        window.session = null;
+        publicKeyCache.clear();
+    }
+}
+</script>
+
+</body>
+</html>
