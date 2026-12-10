@@ -194,14 +194,15 @@ function confirmSent(cmid, id) {
 async function sendMessage() {
   const box = document.getElementById("msg");
   const text = box.value;                // sent exactly as typed (no trimming)
-  if (!current || text.trim() === "") return;
+  const to = current;                    // fix the recipient now: the user may switch chats while we encrypt
+  if (!to || text.trim() === "") return;
   box.value = "";
   autoGrow();
   box.focus();
 
   let body;
   try {
-    body = await encryptFor(current, text);
+    body = await encryptFor(to, text);
   } catch (err) {
     // e.g. no such user, so there's no public key to encrypt for
     box.value = text;
@@ -213,12 +214,12 @@ async function sendMessage() {
   const frame = {
     type: "send",
     client_msg_id: newId(),
-    to: current,
+    to: to,
     body,
     sent_at: Date.now(),
   };
   outbox.set(frame.client_msg_id, { frame, lastTry: Date.now() });   // kept until acked
-  addMessage(current, { text, mine: true, cmid: frame.client_msg_id, pending: true, time: Date.now() });
+  addMessage(to, { text, mine: true, cmid: frame.client_msg_id, pending: true, time: Date.now() });
   await transport.send(frame);           // if offline, flushOutbox() resends it later
 }
 
